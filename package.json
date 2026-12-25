@@ -3,6 +3,13 @@
   "version": "0.1.0",
   "description": "Instrument Node.js services and collect, process and forward OpenTelemetry traces, metrics and logs.",
   "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Lakehouse-Typescript/opentelemetry-typescript.git"
+  },
+  "homepage": "https://github.com/Lakehouse-Typescript/opentelemetry-typescript#readme",
+  "bugs": { "url": "https://github.com/Lakehouse-Typescript/opentelemetry-typescript/issues" },
+  "keywords": ["typescript", "opentelemetry", "otlp", "tracing", "metrics", "logs", "collector"],
   "type": "module",
   "engines": {
     "node": ">=22.15.0"
