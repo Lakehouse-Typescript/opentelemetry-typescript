@@ -1,0 +1,4 @@
+src/gen/
+test/fixtures/
+dist/
+package-lock.json

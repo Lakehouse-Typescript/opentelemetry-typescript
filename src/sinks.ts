@@ -1,0 +1,176 @@
+import { appendFile } from 'node:fs/promises';
+import { promisify } from 'node:util';
+import { gzip } from 'node:zlib';
+import { setTimeout as delay } from 'node:timers/promises';
+import {
+  batchJson,
+  contentTypes,
+  decodeResponse,
+  encodeBatch,
+  type Batch,
+  type Encoding,
+  type Signal,
+} from './protocol.js';
+import { integer, type Sink } from './pipeline.js';
+
+const compress = promisify(gzip);
+export class DeliveryError extends Error {
+  constructor(
+    message: string,
+    readonly retryable: boolean,
+    readonly retryAfterMs?: number,
+    options?: ErrorOptions,
+  ) {
+    super(message, options);
+    this.name = 'DeliveryError';
+  }
+}
+
+export function memorySink(capacity = 100) {
+  integer('capacity', capacity);
+  const batches: Batch[] = [];
+  const write: Sink = (batch) => {
+    if (batches.length === capacity) batches.shift();
+    batches.push(structuredClone(batch));
+  };
+  return {
+    batches,
+    write,
+    clear() {
+      batches.length = 0;
+    },
+  };
+}
+
+export function jsonLine(batch: Batch) {
+  return JSON.stringify({ signal: batch.signal, data: batchJson(batch) }) + '\n';
+}
+
+export function fileSink(path: string): Sink {
+  let tail = Promise.resolve();
+  return (batch) => {
+    const write = tail.then(() => appendFile(path, jsonLine(batch), { mode: 0o600 }));
+    tail = write.catch(() => {});
+    return write;
+  };
+}
+
+export interface HttpExporterOptions {
+  endpoint?: string;
+  /** Each override is a complete URL, including the desired path. */
+  urls?: Partial<Record<Signal, string>>;
+  encoding?: Encoding;
+  headers?: Record<string, string>;
+  gzip?: boolean;
+  timeoutMs?: number;
+  maxAttempts?: number;
+  maxResponseBytes?: number;
+  fetch?: typeof globalThis.fetch;
+}
+
+function endpoint(value: string) {
+  const url = new URL(value);
+  if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password || url.hash)
+    throw new Error('Expected an HTTP(S) endpoint with credentials in headers');
+  return url;
+}
+
+function retryDelay(header: string | null) {
+  if (!header) return;
+  if (/^\d+$/.test(header)) return Number(header) * 1000;
+  const time = Date.parse(header);
+  return Number.isFinite(time) ? Math.max(0, time - Date.now()) : undefined;
+}
+
+async function readLimited(response: Response, maxBytes: number) {
+  const chunks: Uint8Array[] = [];
+  let length = 0;
+  if (response.body) {
+    const reader = response.body.getReader();
+    try {
+      while (true) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        length += value.length;
+        if (length > maxBytes) {
+          await reader.cancel().catch(() => {});
+          throw new DeliveryError('OTLP response exceeds the configured size limit', false);
+        }
+        chunks.push(value);
+      }
+    } finally {
+      reader.releaseLock();
+    }
+  }
+  return Buffer.concat(chunks, length);
+}
+
+export function httpSink(options: HttpExporterOptions = {}): Sink {
+  const base = endpoint(options.endpoint ?? 'http://localhost:4318');
+  const paths = new Map<Signal, URL>();
+  for (const signal of ['traces', 'metrics', 'logs'] as const) {
+    const url = new URL(base);
+    url.pathname = url.pathname.replace(/\/?$/, '/') + 'v1/' + signal;
+    const override = options.urls?.[signal];
+    paths.set(signal, override ? endpoint(override) : url);
+  }
+  const encoding = options.encoding ?? 'protobuf';
+  const headers = new Headers(options.headers);
+  headers.set('content-type', contentTypes[encoding]);
+  headers.delete('content-length');
+  headers.delete('content-encoding');
+  if (options.gzip) headers.set('content-encoding', 'gzip');
+  const timeout = integer('timeoutMs', options.timeoutMs ?? 10000);
+  const attempts = integer('maxAttempts', options.maxAttempts ?? 3, 1, 20);
+  const limit = integer('maxResponseBytes', options.maxResponseBytes ?? 4 * 1024 * 1024);
+  const send = options.fetch ?? globalThis.fetch;
+  return async (batch) => {
+    const deadline = Date.now() + timeout;
+    const signal = AbortSignal.timeout(timeout);
+    const encoded = encodeBatch(batch, encoding);
+    const body = Uint8Array.from(options.gzip ? await compress(encoded) : encoded);
+    for (let attempt = 1; ; attempt++) {
+      try {
+        const response = await send(paths.get(batch.signal)!, {
+          method: 'POST',
+          headers,
+          body,
+          signal,
+          redirect: 'manual',
+        });
+        if (response.status !== 200) {
+          await response.body?.cancel().catch(() => {});
+          throw new DeliveryError(
+            'OTLP request returned HTTP ' + response.status,
+            [408, 429, 502, 503, 504].includes(response.status),
+            retryDelay(response.headers.get('retry-after')),
+          );
+        }
+        const data = await readLimited(response, limit);
+        try {
+          const type = response.headers.get('content-type')?.split(';')[0]?.trim().toLowerCase();
+          if (type && type !== contentTypes[encoding]) throw new Error('Unexpected content type');
+          return decodeResponse(batch.signal, data, encoding);
+        } catch (cause) {
+          throw new DeliveryError('Invalid OTLP response', false, undefined, { cause });
+        }
+      } catch (cause) {
+        const error =
+          cause instanceof DeliveryError
+            ? cause
+            : new DeliveryError('OTLP transport failed', true, undefined, { cause });
+        const wait =
+          error.retryAfterMs ??
+          Math.round(Math.min(5000, 200 * 2 ** (attempt - 1)) * (0.8 + Math.random() * 0.4));
+        if (
+          !error.retryable ||
+          attempt >= attempts ||
+          Date.now() + wait >= deadline ||
+          signal.aborted
+        )
+          throw error;
+        await delay(wait, undefined, { signal });
+      }
+    }
+  };
+}

@@ -1,0 +1,89 @@
+{
+  "name": "opentelemetry-typescript",
+  "version": "0.1.0",
+  "description": "Instrument Node.js services and collect, process and forward OpenTelemetry traces, metrics and logs.",
+  "license": "Apache-2.0",
+  "type": "module",
+  "engines": {
+    "node": ">=22.15.0"
+  },
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    },
+    "./sdk": {
+      "types": "./dist/sdk.d.ts",
+      "import": "./dist/sdk.js"
+    },
+    "./collector": {
+      "types": "./dist/collector.d.ts",
+      "import": "./dist/collector.js"
+    },
+    "./protocol": {
+      "types": "./dist/protocol.d.ts",
+      "import": "./dist/protocol.js"
+    },
+    "./instrumentation": {
+      "types": "./dist/instrumentation.d.ts",
+      "import": "./dist/instrumentation.js"
+    },
+    "./register": {
+      "types": "./dist/register.d.ts",
+      "import": "./dist/register.js"
+    }
+  },
+  "types": "./dist/index.d.ts",
+  "bin": {
+    "opentelemetry-typescript": "./dist/cli.js"
+  },
+  "files": [
+    "dist",
+    "examples",
+    "FEATURES.md",
+    "THIRD_PARTY_NOTICES.md"
+  ],
+  "scripts": {
+    "generate": "buf generate spec",
+    "build": "tsc -p tsconfig.json && node -e \"require('node:fs').chmodSync('dist/cli.js',0o755)\"",
+    "typecheck": "tsc --noEmit",
+    "test": "npm run build && node --test test/*.test.mjs",
+    "prepack": "npm run build",
+    "start": "node dist/cli.js",
+    "test:go": "npm run build && node scripts/interop.mjs",
+    "format:check": "prettier --check src test/*.mjs scripts examples",
+    "example": "npm run build && node examples/checkout.mjs",
+    "test:package": "npm run build && node scripts/verify-package.mjs"
+  },
+  "dependencies": {
+    "@bufbuild/protobuf": ">=2.17.0",
+    "@grpc/grpc-js": ">=1.14.7",
+    "@opentelemetry/api": ">=1.10.0",
+    "@opentelemetry/context-async-hooks": ">=3.2.0",
+    "@opentelemetry/core": ">=3.2.0",
+    "@opentelemetry/instrumentation": ">=0.303.0",
+    "@opentelemetry/instrumentation-http": ">=0.303.0",
+    "@opentelemetry/instrumentation-undici": ">=0.37.0",
+    "@opentelemetry/otlp-transformer": ">=0.303.0",
+    "@opentelemetry/resources": ">=3.2.0",
+    "@opentelemetry/sdk-logs": ">=3.2.0",
+    "@opentelemetry/sdk-metrics": ">=3.2.0",
+    "@opentelemetry/sdk-trace": ">=3.2.0"
+  },
+  "devDependencies": {
+    "@bufbuild/buf": ">=1.76.0",
+    "@bufbuild/protoc-gen-es": ">=2.17.0",
+    "@opentelemetry/exporter-logs-otlp-grpc": ">=0.303.0",
+    "@opentelemetry/exporter-logs-otlp-http": ">=0.303.0",
+    "@opentelemetry/exporter-logs-otlp-proto": ">=0.303.0",
+    "@opentelemetry/exporter-metrics-otlp-grpc": ">=0.303.0",
+    "@opentelemetry/exporter-metrics-otlp-http": ">=0.303.0",
+    "@opentelemetry/exporter-metrics-otlp-proto": ">=0.303.0",
+    "@opentelemetry/exporter-trace-otlp-grpc": ">=0.303.0",
+    "@opentelemetry/exporter-trace-otlp-http": ">=0.303.0",
+    "@opentelemetry/exporter-trace-otlp-proto": ">=0.303.0",
+    "@types/node": ">=22.15",
+    "prettier": ">=3.10.3",
+    "typescript": ">=5.9"
+  }
+}

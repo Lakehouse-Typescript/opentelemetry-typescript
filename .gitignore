@@ -1,0 +1,10 @@
+node_modules/
+dist/
+coverage/
+*.tgz
+*.ndjson
+
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+*.sqlite-journal

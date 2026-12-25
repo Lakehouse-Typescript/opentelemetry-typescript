@@ -1,0 +1,137 @@
+# Feature guide
+
+The package combines the official [OpenTelemetry JavaScript SDKs](https://github.com/open-telemetry/opentelemetry-js) with a TypeScript collector, OTLP codecs, transports and service helpers. The wire reference is [OTLP 1.12.0](https://github.com/open-telemetry/opentelemetry-proto/tree/v1.12.0). The [OTLP specification](https://opentelemetry.io/docs/specs/otlp/) defines the request, response and retry behavior.
+
+## Entry points
+
+| Import | Use |
+| --- | --- |
+| `opentelemetry-typescript` | SDK, collector, signals, codecs and sinks |
+| `opentelemetry-typescript/sdk` | Manual tracing, logging, metrics and W3C propagation |
+| `opentelemetry-typescript/instrumentation` | `instrumentNode()` with HTTP, fetch and optional additional instrumentations |
+| `opentelemetry-typescript/register` | Preload and shared `telemetry` instance |
+| `opentelemetry-typescript/collector` | Programmatic server, processing and delivery |
+| `opentelemetry-typescript/protocol` | Generated schemas, typed batches, JSON and Protobuf conversions |
+
+## SDK
+
+`createTelemetry` returns a tracer, meter, logger, all three providers and lifecycle helpers. Named providers support additional instrumentation scopes. By default each SDK uses its own providers and shares the process context manager. Set `registerGlobals: true` for libraries that use the global API. Register one global owner at a time. The preload and `instrumentNode()` register globals automatically.
+
+- Traces support asynchronous parentage, links, events, exceptions, status, attribute limits, custom samplers and parent-based ratio sampling.
+- Metrics support counters, up/down counters, gauges, histograms, observable instruments, views, a series cardinality limit and periodic collection. Cumulative collection is the default. Delta mode produces changes for counters, observable counters and histograms. Low-memory mode uses deltas for synchronous counters and histograms.
+- Logs support severity, structured bodies, events and automatic trace correlation.
+- Trace and log processors batch up to 512 records, queue up to 2,048 and use a 1,000 ms delay by default. Size queues for peak volume. The SDK can drop new records at capacity.
+- Pass `onError(signal, error)` and `onPartialSuccess(signal, result)` for delivery diagnostics. Flush and shutdown surface recorded export failures. The partial result contains a rejected count and message.
+
+### Environment
+
+Explicit SDK export options take precedence over environment settings. Set `env: {}` to isolate a configuration. Values for header and resource lists use comma-separated `key=value` pairs with percent-encoded values.
+
+| Variable family | Supported settings |
+| --- | --- |
+| `OTEL_SERVICE_NAME`, `OTEL_RESOURCE_ATTRIBUTES` | Service identity and resource metadata |
+| `OTEL_SDK_DISABLED` | `true` disables SDK exports |
+| `OTEL_{TRACES,METRICS,LOGS}_EXPORTER` | `none` disables an individual signal, `otlp` is the default |
+| `OTEL_TRACES_SAMPLER`, `OTEL_TRACES_SAMPLER_ARG` | `always_on`, `always_off`, `traceidratio` and their `parentbased_` variants, with a ratio from 0 to 1 |
+| `OTEL_EXPORTER_OTLP_*` | `ENDPOINT`, `PROTOCOL`, `HEADERS`, `TIMEOUT`, `COMPRESSION` and `INSECURE` for scheme-free gRPC targets |
+| `OTEL_EXPORTER_OTLP_{TRACES,METRICS,LOGS}_*` | Signal-specific settings override shared settings. HTTP signal endpoints are complete URLs |
+| `OTEL_BSP_*`, `OTEL_BLRP_*` | `MAX_QUEUE_SIZE`, `MAX_EXPORT_BATCH_SIZE`, `SCHEDULE_DELAY`, `EXPORT_TIMEOUT` |
+| `OTEL_METRIC_EXPORT_INTERVAL`, `OTEL_METRIC_EXPORT_TIMEOUT` | Collection interval and timeout in milliseconds |
+| `OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE` | `cumulative`, `delta`, `lowmemory` |
+
+## Collector
+
+```ts
+import { startCollector, fileSink } from 'opentelemetry-typescript/collector';
+
+const collector = await startCollector({
+  port: 4318,
+  grpcPort: 4317,
+  minimumSeverity: 9,
+  resourceAttributes: { region: 'west' },
+  redactKeys: ['authorization', 'customer.email'],
+  sink: fileSink('orders.ndjson'),
+});
+```
+
+Use `port: 0` or `grpcPort: 0` for a free port. Programmatic startup enables gRPC when `grpcPort` is set. Read `url` and `grpcAddress` for the bound endpoints. Call `await collector.close()` to drain listeners. The default grace period is ten seconds.
+
+| Route | Behavior |
+| --- | --- |
+| `POST /v1/traces` | Spans, events, links and status |
+| `POST /v1/metrics` | Gauge, sum, histogram, exponential histogram and summary points |
+| `POST /v1/logs` | Log records and events |
+| `GET /healthz` | Public listener health, subject to transport-level authentication |
+| `GET /metrics` | Prometheus text counters for collector requests, accepted, rejected, filtered and failed items plus the in-flight gauge |
+
+HTTP accepts `application/json` and `application/x-protobuf` with identity or gzip encoding. The receiver replies in the request encoding. gRPC serves the three unary OTLP Export methods. The default request budget is 4 MiB and the processing limit is 32 concurrent requests. HTTP applies the size limit before and after decompression.
+
+### Processing and delivery
+
+1. The collector checks span IDs, names and timing. Metric validation covers value presence, time ordering, bucket totals, bounds and summary quantiles. Invalid optional log IDs are cleared. The severity filter retains records with unspecified severity.
+2. Configured resource attributes replace matching keys. Custom `processors` run in order and can mutate the typed batch. Key-based redaction runs last and covers nested structured values. Plain text and unlisted keys retain their contents.
+3. The collector awaits the sink and returns partial success for rejected items. Counts use spans, metric points or log records. Filtered records have their own counter. Use `collector.stats()` for a snapshot.
+4. A sink receives a discriminated `Batch`. It can complete synchronously or asynchronously, return `{ rejected, message }` for partial success, or throw to signal a delivery failure. Use `batchJson(batch)` for JSON-safe data including hex IDs and decimal 64-bit integers.
+
+The default embedded sink holds the latest 100 batches in memory. `memorySink(capacity)` lets tests choose the bound. `fileSink(path)` serializes appends and creates files with mode 0600. `httpSink(options)` returns a callable sink. `grpcSink(options)` exposes `write` and `close`. Close the gRPC client after draining the collector.
+
+HTTP and gRPC exporters use a ten-second deadline, three attempts, jittered backoff and a 4 MiB response budget by default. HTTP retries transport failures and status 408, 429, 502, 503 and 504, honoring Retry-After within the deadline. gRPC honors RetryInfo and retries resource exhaustion only with server recovery guidance. Partial success ends the attempt sequence. Transport retries can deliver duplicates after a lost response. Default forwarding waits for upstream acknowledgement. Use file capture and explicit replay for offline workflows.
+
+## Durable forwarding
+
+Use `queue` with an explicit `sink` to decouple receiver acknowledgement from upstream availability. The collector loads Node's built-in SQLite module only for queued delivery. Node.js 22.15 labels that module experimental and may print a warning.
+
+```ts
+import { httpSink, startCollector } from 'opentelemetry-typescript/collector';
+
+const endpoint = 'https://collector.example.org';
+const collector = await startCollector({
+  sink: httpSink({ endpoint, gzip: true }),
+  queue: {
+    path: 'orders.sqlite',
+    destination: endpoint,
+    capacity: 1000,
+    maxBytes: 256 * 1024 * 1024,
+    retryDelayMs: 1000,
+    onPartialSuccess: (signal, result) => console.warn(signal, result.rejected),
+  },
+  redactKeys: ['customer.email'],
+  onError: (error) => console.error(error),
+});
+
+console.log(collector.queue?.stats());
+```
+
+### Acknowledgement and storage
+
+The collector validates, processes and redacts each batch before storing its Protobuf payload. Successful ingestion means SQLite committed the processed batch locally with a write-ahead log and full synchronization. The receiver reports local validation rejections immediately. The queue tracks subsequent upstream results separately.
+
+Use a dedicated file and a single collector per queue. Keep the database and its journal together on persistent local storage. New files use mode 0600. Store the directory on an encrypted volume for sensitive data. Each batch incurs a synchronous local transaction, so disk latency affects ingestion. Capacity counts ready, in-flight and permanently failed batches. The byte budget covers serialized payloads. Allow extra space for SQLite pages, indexes and the journal.
+
+The defaults are 1,000 batches and 256 MiB. When space runs out the collector returns HTTP 503 with Retry-After or gRPC UNAVAILABLE. A single batch larger than the entire byte budget receives HTTP 413 or gRPC RESOURCE_EXHAUSTED. Earlier commits stay in the queue.
+
+### Recovery
+
+- The queue runs one ordered delivery loop per signal. A retrying trace batch holds subsequent trace batches while metrics and logs continue. After the transport finishes its own attempts, retryable failures use exponential backoff with jitter and respect server delays. The queue persists retry times across restarts.
+- Choose a stable `destination` identifier per upstream. The CLI uses the exact `--forward` URL. The database stores its digest and checks it on reopen while retained batches exist. Credentials belong in transport headers. A queue with retained data resumes with the same destination identifier.
+- Successful delivery removes the batch. Partial success is terminal and increments the rejected item count. A crash after upstream processing but before the local deletion can result in duplicates. Design downstream processing for at-least-once delivery.
+- A permanent `DeliveryError` holds the batch for manual retry and lets later batches proceed. Ordinary sink exceptions trigger retries. After correcting the cause, call `collector.queue?.retryFailed()` or start once with `--retry-failed`. The method returns the number of batches released. Damaged payloads stay held for inspection.
+- Shutdown waits for current delivery attempts within the collector grace period. Pending and unfinished batches remain available on the next start.
+
+### Monitoring
+
+`collector.queue?.stats()` and the `/metrics` route expose queue state. Prometheus series use the prefix `otelcol_exporter_queue_`.
+
+| Suffix | Measurement |
+| --- | --- |
+| `size`, `capacity` | Retained batches and configured count limit |
+| `bytes`, `capacity_bytes` | Retained payload bytes and configured byte limit |
+| `failed` | Held batches included in size |
+| `delivered_total`, `rejected_total` | Upstream acceptance and partial rejection in spans, metric points and log records |
+| `retries_total`, `enqueue_failures_total` | Scheduled queue retries and unsuccessful writes |
+
+Gauges reflect the current database. Counters start at zero for each collector process. The [upstream resiliency guide](https://opentelemetry.io/docs/collector/resiliency/) explains the persistent queue pattern.
+
+## Compatibility checks
+
+A forced-termination test recovers all three signals after local acknowledgement while the upstream still holds the requests open. The local tests exercise official JavaScript exporters for each signal over all three transports. Four upstream JSON fixtures cover traces, metrics, logs and events. The optional Go check runs each through the Go Collector data model in both directions, normalizing empty span status and empty negative histogram buckets. The [third-party notices](THIRD_PARTY_NOTICES.md) identify the exact source revision.
