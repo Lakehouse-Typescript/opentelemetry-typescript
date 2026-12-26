@@ -6,7 +6,7 @@ import { mkdtemp, readFile, rm, stat, readdir } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { setTimeout as delay } from 'node:timers/promises';
+import { setImmediate as nextTurn, setTimeout as delay } from 'node:timers/promises';
 import { createInterface } from 'node:readline';
 import {
   startCollector,
@@ -129,6 +129,34 @@ test('commits before ack, redacts before disk, applies count and byte limits and
   await assert.rejects(put(b), (e) => e.retryable);
   await assert.rejects(put(b, log('larger')), (e) => !e.retryable && /413/.test(e.message));
   assert.equal(b.queue.stats().size, 1);
+});
+
+test('ready batches yield between deliveries without waiting for a timer', async (t) => {
+  const { openQueue } = await import('../dist/queue.js');
+  const { path } = await fixture(t);
+  const seen = [];
+  const queue = openQueue({ path, destination: 'orders' }, (batch) => {
+    seen.push(body(batch));
+  });
+  try {
+    queue.write(log('one'));
+    queue.write(log('two'));
+    queue.write(log('three'));
+    // Freeze timeouts so this checks scheduling without a wall-clock threshold.
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    queue.start();
+    await nextTurn();
+    assert.deepEqual(seen, ['one']);
+    await nextTurn();
+    assert.deepEqual(seen, ['one', 'two']);
+    await queue.stop();
+    await nextTurn();
+    assert.equal(queue.stats().size, 1);
+    assert.deepEqual(seen, ['one', 'two']);
+  } finally {
+    await queue.stop();
+    queue.close();
+  }
 });
 
 test('transient failures preserve per-signal ordering while other signals make progress', async (t) => {

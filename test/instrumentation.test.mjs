@@ -5,7 +5,7 @@ import { memorySink, batchJson } from 'opentelemetry-typescript';
 
 test('Node fetch propagates one trace to an HTTP server and records duration', async (t) => {
   const sink = memorySink();
-  const sdk = instrumentNode({ sink: sink.write, serviceName: 'svc' });
+  const sdk = instrumentNode({ sink: sink.write, serviceName: 'svc', env: {} });
   t.after(() => sdk.shutdown());
   const { createServer } = await import('node:http');
   const server = createServer((req, res) => res.end(req.headers.traceparent ?? 'missing'));

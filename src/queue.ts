@@ -125,7 +125,7 @@ export function openQueue(options: QueueOptions, sink: Sink, onError?: (error: u
     const retry = db.prepare('UPDATE batches SET attempts=attempts+1,due=? WHERE id=?');
     const fail = db.prepare('UPDATE batches SET failed=1 WHERE id=?');
     const requeue = db.prepare('UPDATE batches SET failed=0,attempts=0,due=0 WHERE failed=1');
-    const timers = new Map<Signal, NodeJS.Timeout>();
+    const pending = new Map<Signal, () => void>();
     const running = new Map<Signal, Promise<void>>();
     let started = false;
     let stopped = false;
@@ -141,31 +141,40 @@ export function openQueue(options: QueueOptions, sink: Sink, onError?: (error: u
 
     // A pending head blocks only its own signal, preserving order without starving other signals.
     function schedule(signal: Signal, wait = 0) {
-      if (!started || stopped || running.has(signal) || timers.has(signal)) return;
-      const timer = setTimeout(
-        () => {
-          timers.delete(signal);
-          let next: number | undefined;
-          const job = Promise.resolve()
-            .then(() => deliver(signal))
-            .then(
-              (delay) => {
-                next = delay;
-              },
-              (error) => {
-                report(error);
-                next = retryDelay;
-              },
-            )
-            .finally(() => {
-              running.delete(signal);
-              if (next !== undefined) schedule(signal, next);
-            });
-          running.set(signal, job);
-        },
-        Math.min(wait, 2147483647),
-      );
-      timers.set(signal, timer);
+      if (!started || stopped || running.has(signal) || pending.has(signal)) return;
+      const run = () => {
+        pending.delete(signal);
+        let next: number | undefined;
+        const job = Promise.resolve()
+          .then(() => deliver(signal))
+          .then(
+            (delay) => {
+              next = delay;
+            },
+            (error) => {
+              report(error);
+              next = retryDelay;
+            },
+          )
+          .finally(() => {
+            running.delete(signal);
+            if (next !== undefined) schedule(signal, next);
+          });
+        running.set(signal, job);
+      };
+      if (wait > 0) {
+        const timer = setTimeout(run, Math.min(wait, 2147483647));
+        pending.set(signal, () => clearTimeout(timer));
+      } else {
+        // Yield to I/O between ready batches without a minimum timer delay.
+        const immediate = setImmediate(run);
+        pending.set(signal, () => clearImmediate(immediate));
+      }
+    }
+
+    function cancelPending() {
+      for (const cancel of pending.values()) cancel();
+      pending.clear();
     }
 
     async function deliver(signal: Signal): Promise<number | undefined> {
@@ -256,11 +265,8 @@ export function openQueue(options: QueueOptions, sink: Sink, onError?: (error: u
       if (stopped) throw new Error('Queue is closing');
       const changed = Number(requeue.run().changes);
       stats.failed -= changed;
-      for (const signal of signals) {
-        clearTimeout(timers.get(signal));
-        timers.delete(signal);
-        schedule(signal);
-      }
+      cancelPending();
+      for (const signal of signals) schedule(signal);
       return changed;
     }
 
@@ -275,8 +281,7 @@ export function openQueue(options: QueueOptions, sink: Sink, onError?: (error: u
       },
       stop() {
         stopped = true;
-        for (const timer of timers.values()) clearTimeout(timer);
-        timers.clear();
+        cancelPending();
         return Promise.all(running.values());
       },
       close() {
