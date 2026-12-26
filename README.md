@@ -1,8 +1,10 @@
-# opentelemetry-typescript
+# OpenTelemetry TypeScript — Node.js SDK and collector
 
-A Node.js SDK and collector for OpenTelemetry traces, metrics and logs. Send data over OTLP/HTTP or OTLP/gRPC, inspect it locally, or forward it to an observability backend.
+Collect OpenTelemetry traces, metrics, and logs from Node.js services with a TypeScript SDK and collector. Send data over OTLP/HTTP or OTLP/gRPC, inspect spans locally, or forward telemetry to an observability backend.
 
-Node.js 22.15+ · ES modules · [Feature guide](FEATURES.md) · [Apache 2.0](LICENSE)
+[Quick start](#quick-start) · [Features](https://github.com/Lakehouse-Typescript/opentelemetry-typescript/blob/main/FEATURES.md) · [Collector](#start-a-collector) · [Development](#development)
+
+Node.js 22.15+ · ES modules · [Apache 2.0](LICENSE)
 
 ## Quick start
 

@@ -1,4 +1,6 @@
-# Feature guide
+# OpenTelemetry TypeScript features
+
+[Quick start](README.md#quick-start) · [opentelemetry-typescript](README.md)
 
 The package combines the official [OpenTelemetry JavaScript SDKs](https://github.com/open-telemetry/opentelemetry-js) with a TypeScript collector, OTLP codecs, transports and service helpers. The wire reference is [OTLP 1.12.0](https://github.com/open-telemetry/opentelemetry-proto/tree/v1.12.0). The [OTLP specification](https://opentelemetry.io/docs/specs/otlp/) defines the request, response and retry behavior.
 
