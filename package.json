@@ -42,6 +42,8 @@
   },
   "types": "./dist/index.d.ts",
   "bin": {
+    "opentelemetry": "./dist/cli.js",
+    "opentelemetry-ts": "./dist/cli.js",
     "opentelemetry-typescript": "./dist/cli.js"
   },
   "files": [

@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { createRequire } from 'node:module';
 import { parseArgs } from 'node:util';
 import { createReadStream, readFileSync } from 'node:fs';
 import { createInterface } from 'node:readline';
@@ -7,7 +8,12 @@ import { configuredSink, pairs } from './config.js';
 import { decodeJsonLine, type Batch } from './protocol.js';
 import { createTelemetry, SeverityNumber } from './sdk.js';
 
-const help = `opentelemetry-typescript [serve | demo | replay FILE] [options]
+const invokedName = process.argv[1]?.split(/[\\/]/).pop();
+const cliName = invokedName === 'opentelemetry-ts' || invokedName === 'opentelemetry-typescript'
+  ? invokedName
+  : 'opentelemetry';
+
+const help = `Usage: ${cliName} [serve | demo | replay FILE] [options]
 
   serve                 Collect OTLP and write one JSON line per batch to stdout
   demo                  Send a trace, log and metric to an OTLP endpoint
@@ -38,6 +44,7 @@ Export options
   --protocol NAME       http/protobuf, http/json or grpc
   --gzip                Compress outgoing payloads
   -h, --help            Show this help
+  --version             Print the version
 
 OTEL_COLLECTOR_TOKEN protects ingestion and /metrics. OTEL_EXPORTER_OTLP_*
 configures outbound delivery. Diagnostics go to stderr.`;
@@ -45,6 +52,11 @@ configures outbound delivery. Diagnostics go to stderr.`;
 const string = { type: 'string' } as const;
 const flag = { type: 'boolean' } as const;
 async function main() {
+  if (process.argv.length === 3 && process.argv[2] === '--version') {
+    const { version } = createRequire(import.meta.url)('../package.json') as { version: string };
+    console.log(version);
+    return;
+  }
   const { positionals, values: v } = parseArgs({
     allowPositionals: true,
     options: {
@@ -241,6 +253,11 @@ async function main() {
   }
 }
 main().catch((error) => {
-  console.error(error instanceof Error ? error.message : String(error));
+  if (error instanceof Error && 'code' in error && error.code === 'ERR_PARSE_ARGS_UNKNOWN_OPTION') {
+    const message = error.message.split('. To specify a positional argument')[0];
+    console.error(`${cliName}: ${message}\nRun ${cliName} --help for usage.`);
+  } else {
+    console.error(error instanceof Error ? error.message : String(error));
+  }
   process.exitCode = 1;
 });

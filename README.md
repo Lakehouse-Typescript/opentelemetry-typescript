@@ -6,6 +6,8 @@ Node.js 22.15+ · ES modules · [Feature guide](FEATURES.md) · [Apache 2.0](LIC
 
 ## Quick start
 
+The installed command is `opentelemetry`. Its aliases are `opentelemetry-ts` and `opentelemetry-typescript`.
+
 Install the package and run the bundled example in your project.
 
 ```sh
@@ -18,18 +20,18 @@ The [checkout example](examples/checkout.mjs) starts a temporary collector on a 
 ## Start a collector
 
 ```sh
-npx opentelemetry-typescript serve --redact authorization --redact customer.email
+npx opentelemetry serve --redact authorization --redact customer.email
 ```
 
 The CLI listens on `127.0.0.1:4318` for HTTP and `127.0.0.1:4317` for gRPC. It writes one JSON line per batch to stdout and diagnostics to stderr. In a second terminal, send a sample and check the counters.
 
 ```sh
-npx opentelemetry-typescript demo --endpoint http://127.0.0.1:4318
+npx opentelemetry demo --endpoint http://127.0.0.1:4318
 curl http://127.0.0.1:4318/healthz
 curl http://127.0.0.1:4318/metrics
 ```
 
-Use `Ctrl+C` to drain requests and close the listeners. The installed command is `opentelemetry-typescript`. Run `opentelemetry-typescript --help` for all options.
+Use `Ctrl+C` to drain requests and close the listeners. Run `opentelemetry --help` for all options.
 
 ## Trace Node.js HTTP and fetch
 
@@ -82,13 +84,13 @@ await sdk.withSpan('fulfill', async () => {
 ## Capture and replay
 
 ```sh
-npx opentelemetry-typescript serve --file orders.ndjson --min-severity 9 --resource region=west
+npx opentelemetry serve --file orders.ndjson --min-severity 9 --resource region=west
 ```
 
 Send data, stop the collector, then replay the capture to a running receiver.
 
 ```sh
-npx opentelemetry-typescript replay orders.ndjson --endpoint http://127.0.0.1:4317 --protocol grpc
+npx opentelemetry replay orders.ndjson --endpoint http://127.0.0.1:4317 --protocol grpc
 ```
 
 Each line contains `signal` and `data`. The data uses OTLP JSON. Replays preserve the original IDs and timestamps. Each run sends the file from the beginning. Replay preserves quoted and unquoted 64-bit integers and reports the line number of a malformed capture.
@@ -96,7 +98,7 @@ Each line contains `signal` and `data`. The data uses OTLP JSON. Replays preserv
 ## Forward to an upstream endpoint
 
 ```sh
-npx opentelemetry-typescript serve --forward https://collector.example.org --gzip --redact cookie
+npx opentelemetry serve --forward https://collector.example.org --gzip --redact cookie
 ```
 
 Use a separate upstream address. HTTP base URLs receive `/v1/traces`, `/v1/metrics` and `/v1/logs` suffixes. For gRPC, use `--protocol grpc` with a host and port such as `https://collector.example.org:4317`. See the [programmatic forwarding example](examples/forward.mjs).
@@ -108,7 +110,7 @@ For protected listeners, supply `--cert server.pem --key server-key.pem`. Add `-
 Add a queue file to acknowledge incoming batches after a local disk commit. The collector resumes delivery automatically when the upstream recovers or the process restarts.
 
 ```sh
-npx opentelemetry-typescript serve --forward https://collector.example.org \
+npx opentelemetry serve --forward https://collector.example.org \
   --queue orders.sqlite --queue-capacity 1000 --queue-max-bytes 268435456 \
   --redact authorization --redact customer.email
 ```
