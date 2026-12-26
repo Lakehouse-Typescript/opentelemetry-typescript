@@ -9,9 +9,10 @@ import { decodeJsonLine, type Batch } from './protocol.js';
 import { createTelemetry, SeverityNumber } from './sdk.js';
 
 const invokedName = process.argv[1]?.split(/[\\/]/).pop();
-const cliName = invokedName === 'opentelemetry-ts' || invokedName === 'opentelemetry-typescript'
-  ? invokedName
-  : 'opentelemetry';
+const cliName =
+  invokedName === 'opentelemetry-ts' || invokedName === 'opentelemetry-typescript'
+    ? invokedName
+    : 'opentelemetry';
 
 const help = `Usage: ${cliName} [serve | demo | replay FILE] [options]
 
