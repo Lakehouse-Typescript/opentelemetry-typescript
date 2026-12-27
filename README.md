@@ -29,9 +29,13 @@ The CLI listens on `127.0.0.1:4318` for HTTP and `127.0.0.1:4317` for gRPC. It w
 
 ```sh
 npx opentelemetry demo --endpoint http://127.0.0.1:4318
-curl http://127.0.0.1:4318/healthz
-curl http://127.0.0.1:4318/metrics
+curl --fail http://127.0.0.1:4318/healthz
+curl --fail http://127.0.0.1:4318/metrics
 ```
+
+A ready collector returns `{"status":"ok"}`. Look for
+`otelcol_accepted_total` with the labels `traces`, `metrics` and `logs`.
+Run the demo again to see each counter increase.
 
 Use `Ctrl+C` to drain requests and close the listeners. Run `opentelemetry --help` for all options.
 
