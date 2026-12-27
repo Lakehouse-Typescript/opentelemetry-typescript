@@ -148,3 +148,14 @@ Import `DeliveryError` from
 | `npm run test:go` | Round-trip the upstream fixtures through Go Collector pdata with Go 1.26+ |
 
 OpenSSL enables the ephemeral mutual TLS test. The package test uses npm to install dependencies in its temporary directory. The Go check uses the local module cache or downloads the listed Go modules.
+
+### Recover queued telemetry
+
+The queue commits a batch before acknowledging it. The recovery tests stop
+the process between acknowledgement and delivery, then check replay order,
+redaction and byte limits after restart.
+
+```sh
+npm run build
+node --test test/queue.test.mjs
+```
