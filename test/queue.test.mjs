@@ -375,13 +375,11 @@ test('startup recovery retries held batches only when requested and respects sto
     if (batch.signal === 'logs') throw new DeliveryError('retry later', true, 350);
     throw new DeliveryError('permanent', false);
   });
+  await put(c, trace);
   const earliest = Date.now() + 350;
   await put(c);
-  await put(c, trace);
-  await until(
-    () => c.queue.stats().failed === 1 && c.queue.stats().retries === 1,
-    'failure states',
-  );
+  // A busy event loop can miss the first retry before this poll runs.
+  await until(() => c.queue.stats().failed === 1 && c.queue.stats().retries >= 1, 'failure states');
   await c.close();
   const seen = [];
   const d = await start(

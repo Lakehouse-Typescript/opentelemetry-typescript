@@ -6,12 +6,11 @@ import {
   batchJson,
   contentTypes,
   decodeResponse,
-  encodeBatch,
   type Batch,
   type Encoding,
   type Signal,
 } from './protocol.js';
-import { integer, type Sink } from './pipeline.js';
+import { createExporter, integer, type Sink } from './pipeline.js';
 
 const compress = promisify(gzip);
 export class DeliveryError extends Error {
@@ -106,6 +105,10 @@ async function readLimited(response: Response, maxBytes: number) {
 }
 
 export function httpSink(options: HttpExporterOptions = {}): Sink {
+  return httpExporter(options).write;
+}
+
+export function httpExporter(options: HttpExporterOptions) {
   const base = endpoint(options.endpoint ?? 'http://localhost:4318');
   const paths = new Map<Signal, URL>();
   for (const signal of ['traces', 'metrics', 'logs'] as const) {
@@ -124,14 +127,13 @@ export function httpSink(options: HttpExporterOptions = {}): Sink {
   const attempts = integer('maxAttempts', options.maxAttempts ?? 3, 1, 20);
   const limit = integer('maxResponseBytes', options.maxResponseBytes ?? 4 * 1024 * 1024);
   const send = options.fetch ?? globalThis.fetch;
-  return async (batch) => {
+  return createExporter(encoding, async (kind, encoded) => {
     const deadline = Date.now() + timeout;
     const signal = AbortSignal.timeout(timeout);
-    const encoded = encodeBatch(batch, encoding);
     const body = Uint8Array.from(options.gzip ? await compress(encoded) : encoded);
     for (let attempt = 1; ; attempt++) {
       try {
-        const response = await send(paths.get(batch.signal)!, {
+        const response = await send(paths.get(kind)!, {
           method: 'POST',
           headers,
           body,
@@ -150,7 +152,7 @@ export function httpSink(options: HttpExporterOptions = {}): Sink {
         try {
           const type = response.headers.get('content-type')?.split(';')[0]?.trim().toLowerCase();
           if (type && type !== contentTypes[encoding]) throw new Error('Unexpected content type');
-          return decodeResponse(batch.signal, data, encoding);
+          return decodeResponse(kind, data, encoding);
         } catch (cause) {
           throw new DeliveryError('Invalid OTLP response', false, undefined, { cause });
         }
@@ -172,5 +174,5 @@ export function httpSink(options: HttpExporterOptions = {}): Sink {
         await delay(wait, undefined, { signal });
       }
     }
-  };
+  });
 }

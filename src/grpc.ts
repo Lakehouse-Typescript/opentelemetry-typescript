@@ -10,8 +10,8 @@ import {
   type ServiceError,
 } from '@grpc/grpc-js';
 import { setTimeout as delay } from 'node:timers/promises';
-import { decodeResponse, encodeBatch, services, type Batch } from './protocol.js';
-import { integer } from './pipeline.js';
+import { decodeResponse, services } from './protocol.js';
+import { createExporter, integer } from './pipeline.js';
 import { DeliveryError } from './sinks.js';
 
 export interface GrpcExporterOptions {
@@ -62,6 +62,11 @@ function retryAfter(error: ServiceError): number | undefined {
 }
 
 export function grpcSink(options: GrpcExporterOptions = {}) {
+  const { write, close } = grpcExporter(options);
+  return { write, close };
+}
+
+export function grpcExporter(options: GrpcExporterOptions) {
   const metadata = new Metadata();
   for (const [key, value] of Object.entries(options.headers ?? {})) metadata.set(key, value);
   const timeoutMs = integer('timeoutMs', options.timeoutMs ?? 10000);
@@ -79,9 +84,8 @@ export function grpcSink(options: GrpcExporterOptions = {}) {
     },
   );
   const identity = (bytes: Buffer) => bytes;
-  async function write(batch: Batch) {
-    const path = '/' + services[batch.signal].typeName + '/Export';
-    const bytes = encodeBatch(batch, 'protobuf');
+  const exporter = createExporter('protobuf', async (signal, bytes) => {
+    const path = '/' + services[signal].typeName + '/Export';
     const deadline = Date.now() + timeoutMs;
     for (let attempt = 1; ; attempt++) {
       try {
@@ -96,7 +100,7 @@ export function grpcSink(options: GrpcExporterOptions = {}) {
             (err, data) => (err ? reject(err) : resolve(data!)),
           );
         });
-        return decodeResponse(batch.signal, result, 'protobuf');
+        return decodeResponse(signal, result, 'protobuf');
       } catch (cause) {
         const code = (cause as ServiceError).code;
         const retryAfterMs = retryAfter(cause as ServiceError);
@@ -110,6 +114,6 @@ export function grpcSink(options: GrpcExporterOptions = {}) {
         await delay(wait);
       }
     }
-  }
-  return { write, close: () => client.close() };
+  });
+  return { ...exporter, close: () => client.close() };
 }

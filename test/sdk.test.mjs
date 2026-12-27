@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { setTimeout as delay } from 'node:timers/promises';
+import { setImmediate as nextTurn, setTimeout as delay } from 'node:timers/promises';
 import {
   createTelemetry,
   extract,
@@ -10,6 +10,8 @@ import {
   memorySink,
   batchJson,
   countItems,
+  decodeBatch,
+  encodeResponse,
   startCollector,
   SpanStatusCode,
 } from 'opentelemetry-typescript';
@@ -196,6 +198,121 @@ test('forceFlush and concurrent shutdown await exports and preserve error report
   assert.deepEqual(errors, [['logs', 'offline']]);
 });
 
+test('a pending trace does not block the next log batch during shutdown', async () => {
+  const gate = Promise.withResolvers();
+  const seen = [];
+  const sdk = createTelemetry({
+    env: {},
+    maxBatchSize: 1,
+    sink: async ({ signal }) => {
+      seen.push(signal);
+      if (signal === 'traces') await gate.promise;
+    },
+  });
+  sdk.tracer.startSpan('pending').end();
+  sdk.logger.emit({ body: 'first' });
+  sdk.logger.emit({ body: 'second' });
+  let closed = false;
+  const shutdown = sdk.shutdown().then(() => (closed = true));
+  try {
+    await nextTurn();
+    assert.deepEqual([...seen], ['traces', 'logs', 'logs']);
+    assert.equal(closed, false);
+  } finally {
+    gate.resolve();
+    await shutdown;
+  }
+});
+
+test('trace bursts bound outstanding exports and drain every batch on flush and shutdown', async (t) => {
+  for (const limit of [undefined, 2]) {
+    const gate = Promise.withResolvers();
+    const seen = [];
+    let active = 0;
+    let peak = 0;
+    const send = t.mock.method(globalThis, 'fetch', async (_url, { body }) => {
+      const batch = decodeBatch('traces', body, 'protobuf');
+      const span = batch.request.resourceSpans[0].scopeSpans[0].spans[0];
+      seen.push(span.name);
+      peak = Math.max(peak, ++active);
+      await gate.promise;
+      active--;
+      return new Response(null);
+    });
+    const sdk = createTelemetry({
+      env: {},
+      maxBatchSize: 1,
+      maxConcurrentTraceExports: limit,
+    });
+    for (let i = 0; i < 40; i++) sdk.tracer.startSpan(String(i)).end();
+    const draining = limit ? sdk.forceFlush() : sdk.shutdown();
+    try {
+      await nextTurn();
+      assert.equal(active, limit ?? 16);
+    } finally {
+      gate.resolve();
+      await draining;
+      await sdk.shutdown();
+      send.mock.restore();
+    }
+    assert.equal(peak, limit ?? 16);
+    assert.deepEqual(
+      seen,
+      Array.from({ length: 40 }, (_, i) => String(i)),
+    );
+  }
+});
+
+test('a trace batch that expires in the queue is never sent', async (t) => {
+  const gate = Promise.withResolvers();
+  let now = 0;
+  t.mock.method(performance, 'now', () => now);
+  const send = t.mock.method(globalThis, 'fetch', async () => {
+    await gate.promise;
+    return new Response(null);
+  });
+  const sdk = createTelemetry({
+    env: { OTEL_BSP_EXPORT_TIMEOUT: '30000' },
+    maxBatchSize: 1,
+    maxConcurrentTraceExports: 1,
+  });
+  sdk.tracer.startSpan('in flight').end();
+  sdk.tracer.startSpan('waiting').end();
+  const stop = sdk.shutdown();
+  await nextTurn();
+  now += 30001;
+  gate.resolve();
+  await assert.rejects(stop, /timed out waiting for an export slot/);
+  assert.equal(send.mock.callCount(), 1);
+});
+
+test('failed and partially accepted exports release their slots and report once', async (t) => {
+  const seen = [];
+  const errors = [];
+  const partial = [];
+  t.mock.method(globalThis, 'fetch', async (_url, { body }) => {
+    const batch = decodeBatch('traces', body, 'protobuf');
+    const name = batch.request.resourceSpans[0].scopeSpans[0].spans[0].name;
+    seen.push(name);
+    if (name === 'bad') return new Response(null, { status: 400 });
+    if (name === 'partial')
+      return new Response(encodeResponse('traces', 'protobuf', { rejected: 1, message: 'quota' }));
+    return new Response(null);
+  });
+  const sdk = createTelemetry({
+    env: {},
+    maxBatchSize: 1,
+    maxConcurrentTraceExports: 1,
+    onError: (signal, error) => errors.push([signal, error.message]),
+    onPartialSuccess: (signal, result) => partial.push([signal, result]),
+  });
+  for (const name of ['bad', 'partial', 'ok']) sdk.tracer.startSpan(name).end();
+  await assert.rejects(sdk.shutdown(), /HTTP 400/);
+  assert.deepEqual(seen, ['bad', 'partial', 'ok']);
+  assert.deepEqual(errors, [['traces', 'OTLP request returned HTTP 400']]);
+  assert.deepEqual(partial, [['traces', { rejected: 1, message: 'quota' }]]);
+});
+
 test('disabled SDK is quiet and invalid configuration fails early', async () => {
   const sdk = createTelemetry({
     env: { OTEL_SDK_DISABLED: 'true', OTEL_EXPORTER_OTLP_ENDPOINT: 'invalid' },
@@ -210,6 +327,8 @@ test('disabled SDK is quiet and invalid configuration fails early', async () => 
     { sampleRatio: -1 },
     { metricIntervalMs: 0 },
     { maxQueueSize: 1, maxBatchSize: 3 },
+    { maxConcurrentTraceExports: 0 },
+    { maxConcurrentTraceExports: 1.5 },
     { protocol: 'invalid' },
     { timeoutMs: -1 },
     { endpoint: 'file:///tmp/destination' },

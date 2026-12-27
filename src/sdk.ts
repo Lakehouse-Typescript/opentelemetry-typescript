@@ -82,6 +82,8 @@ export interface TelemetryOptions extends ExportOptions {
   batchDelayMs?: number;
   maxQueueSize?: number;
   maxBatchSize?: number;
+  /** Concurrent trace batches sent by the built-in OTLP exporters. Defaults to 16. */
+  maxConcurrentTraceExports?: number;
   onPartialSuccess?: (signal: Signal, result: PartialResult) => void;
   onError?: (signal: Signal, error: Error) => void;
 }
@@ -147,6 +149,30 @@ function getSampler(options: TelemetryOptions, env: Environment) {
   return name.startsWith('parentbased_') ? new ParentBasedSampler({ root }) : root;
 }
 
+// The span processor hands off the entire queue at once on flush and shutdown.
+// Wait before serialization and hold the slot through all transport retries.
+function limitTraceExports<T>(send: (value: T) => Promise<void>, limit: number, timeout: number) {
+  const waiting: (() => void)[] = [];
+  let active = 0;
+  return async (value: T) => {
+    let deadline: number | undefined;
+    if (active < limit) active++;
+    else {
+      deadline = performance.now() + timeout;
+      await new Promise<void>((resolve) => waiting.push(resolve));
+    }
+    try {
+      if (deadline !== undefined && performance.now() >= deadline)
+        throw new Error('Trace batch timed out waiting for an export slot');
+      await send(value);
+    } finally {
+      const next = waiting.shift();
+      if (next) next();
+      else active--;
+    }
+  };
+}
+
 export function createTelemetry(options: TelemetryOptions = {}) {
   const env = options.env ?? process.env;
   const attrs = { ...pairs(env.OTEL_RESOURCE_ATTRIBUTES), ...options.resourceAttributes };
@@ -203,26 +229,36 @@ export function createTelemetry(options: TelemetryOptions = {}) {
   }
   const traceBatch = batchOptions('OTEL_BSP_');
   const logBatch = batchOptions('OTEL_BLRP_');
+  const traceConcurrency = integer(
+    'maxConcurrentTraceExports',
+    options.maxConcurrentTraceExports ?? 16,
+  );
   const disabled = env.OTEL_SDK_DISABLED?.toLowerCase() === 'true';
   const enabled = (signal: Signal) =>
     !disabled && env['OTEL_' + signal.toUpperCase() + '_EXPORTER']?.trim().toLowerCase() !== 'none';
-  const destination = options.sink || disabled ? undefined : configuredSink(options, env, enabled);
-  const write = options.sink ?? destination?.write;
-  const pending = new Set<Promise<void>>();
+  const sink = options.sink;
+  const destination = sink || disabled ? undefined : configuredSink(options, env, enabled);
+  const write = sink
+    ? (signal: Signal, bytes: Uint8Array) => sink(decodeBatch(signal, bytes, 'protobuf'))
+    : destination?.writeProtobuf;
+  const drains: (() => Promise<void>)[] = [];
   let failure: Error | undefined;
-  async function drain() {
-    await Promise.all([...pending]);
-  }
 
   function exporter<T>(
     signal: Signal,
     serializer: { serializeRequest(value: T): Uint8Array | undefined },
   ) {
+    // A processor flushes its own signal between batches. Only the SDK waits for all three.
+    const pending = new Set<Promise<void>>();
+    async function drain() {
+      await Promise.all(pending);
+    }
+    drains.push(drain);
     async function send(value: T) {
-      if (!write || disabled) return;
+      if (!write) return;
       const bytes = serializer.serializeRequest(value);
       if (!bytes) throw new Error('Failed to serialize OTLP ' + signal);
-      const result = await write(decodeBatch(signal, bytes, 'protobuf'));
+      const result = await write(signal, bytes);
       if (result && (result.rejected || result.message)) {
         try {
           options.onPartialSuccess?.(signal, result);
@@ -231,9 +267,13 @@ export function createTelemetry(options: TelemetryOptions = {}) {
         }
       }
     }
+    const dispatch =
+      signal === 'traces' && destination
+        ? limitTraceExports(send, traceConcurrency, traceBatch.exportTimeoutMillis)
+        : send;
     return {
       export(value: T, done: (result: ExportResult) => void) {
-        const task = send(value).then(
+        const task = dispatch(value).then(
           () => done({ code: ExportResultCode.SUCCESS }),
           (cause) => {
             const error = cause instanceof Error ? cause : new Error(String(cause));
@@ -307,7 +347,7 @@ export function createTelemetry(options: TelemetryOptions = {}) {
   function lifecycle(method: 'forceFlush' | 'shutdown') {
     const run = last.then(async () => {
       const results = await Promise.allSettled(providers.map((provider) => provider[method]()));
-      await drain();
+      await Promise.all(drains.map((drain) => drain()));
       const error = failure;
       failure = undefined;
       if (error) throw error;

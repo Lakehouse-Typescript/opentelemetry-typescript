@@ -28,7 +28,14 @@ import { DeliveryError, memorySink } from './sinks.js';
 import type { openQueue, QueueOptions, QueueStats } from './queue.js';
 
 export type { QueueOptions, QueueStats } from './queue.js';
-export * from './sinks.js';
+export {
+  DeliveryError,
+  fileSink,
+  httpSink,
+  jsonLine,
+  memorySink,
+  type HttpExporterOptions,
+} from './sinks.js';
 export {
   countItems,
   type CollectorStats,

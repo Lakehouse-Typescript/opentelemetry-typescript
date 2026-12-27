@@ -1,14 +1,37 @@
 import { create } from '@bufbuild/protobuf';
 import {
   common,
+  decodeBatch,
+  encodeBatch,
   resource,
   type metrics,
   type Batch,
+  type Encoding,
   type ExportResult,
   type Signal,
 } from './protocol.js';
 
 export type Sink = (batch: Batch) => void | ExportResult | Promise<void | ExportResult>;
+
+// Collector batches can be edited by processors. Only SDK exports arrive already serialized.
+export function createExporter(
+  encoding: Encoding,
+  send: (signal: Signal, bytes: Buffer) => Promise<ExportResult>,
+) {
+  return {
+    async write(batch: Batch) {
+      return send(batch.signal, encodeBatch(batch, encoding));
+    },
+    async writeProtobuf(signal: Signal, bytes: Uint8Array) {
+      const body =
+        encoding === 'protobuf'
+          ? Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength)
+          : encodeBatch(decodeBatch(signal, bytes, 'protobuf'), 'json');
+      return send(signal, body);
+    },
+  };
+}
+
 export class PayloadTooLarge extends Error {}
 export type Processor = (batch: Batch) => void | Promise<void>;
 export interface ProcessingOptions {

@@ -1,7 +1,7 @@
 import { credentials } from '@grpc/grpc-js';
-import { grpcSink } from './grpc.js';
-import { httpSink } from './sinks.js';
-import { integer, type Sink } from './pipeline.js';
+import { grpcExporter } from './grpc.js';
+import { httpExporter } from './sinks.js';
+import { integer, type createExporter, type Sink } from './pipeline.js';
 import { signals, type Signal } from './protocol.js';
 
 export type Environment = Readonly<Record<string, string | undefined>>;
@@ -32,7 +32,7 @@ export function configuredSink(
   env: Environment,
   enabled: (signal: Signal) => boolean = () => true,
 ) {
-  const exporters = new Map<Signal, Sink>();
+  const exporters = new Map<Signal, ReturnType<typeof createExporter>>();
   const cleanup: (() => void)[] = [];
   const close = () => {
     for (const stop of cleanup) stop();
@@ -71,17 +71,17 @@ export function configuredSink(
         )
           throw new Error('Expected a gRPC endpoint with host and port');
         const secure = url.protocol === 'https:';
-        const exporter = grpcSink({
+        const exporter = grpcExporter({
           ...common,
           address: url.hostname + ':' + (url.port || (secure ? 443 : 80)),
           credentials: secure ? credentials.createSsl() : credentials.createInsecure(),
         });
-        exporters.set(signal, exporter.write);
+        exporters.set(signal, exporter);
         cleanup.push(exporter.close);
       } else if (protocol === 'http/protobuf' || protocol === 'http/json') {
         exporters.set(
           signal,
-          httpSink({
+          httpExporter({
             ...common,
             encoding: protocol === 'http/json' ? 'json' : 'protobuf',
             endpoint: endpoint || 'http://localhost:4318',
@@ -94,6 +94,8 @@ export function configuredSink(
     close();
     throw error;
   }
-  const write: Sink = (batch) => exporters.get(batch.signal)!(batch);
-  return { write, close };
+  const write: Sink = (batch) => exporters.get(batch.signal)!.write(batch);
+  const writeProtobuf = (signal: Signal, bytes: Uint8Array) =>
+    exporters.get(signal)!.writeProtobuf(signal, bytes);
+  return { write, writeProtobuf, close };
 }
