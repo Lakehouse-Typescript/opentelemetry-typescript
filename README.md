@@ -76,13 +76,21 @@ Create one SDK per service and reuse its instruments across requests. `withSpan`
 
 ### Propagate context across services
 
+Add this handler alongside the `sdk` declaration above. It keeps the
+server span open while the inventory response body is read. Pass the
+inventory service URL from your application configuration.
+
 ```ts
 import { extract, inject, SpanKind } from 'opentelemetry-typescript';
 
-const parent = extract(request.headers);
-await sdk.withSpan('fulfill', async () => {
-  await fetch(inventoryUrl, { headers: inject() });
-}, { kind: SpanKind.SERVER }, parent);
+async function fulfill(request: Request, inventoryUrl: URL) {
+  const parent = extract(request.headers);
+  return sdk.withSpan('fulfill', async () => {
+    const response = await fetch(inventoryUrl, { headers: inject() });
+    if (!response.ok) throw new Error(`Inventory returned ${response.status}`);
+    return response.json();
+  }, { kind: SpanKind.SERVER }, parent);
+}
 ```
 
 `extract` accepts a Headers object or a Node.js header record. `inject` writes W3C Trace Context and Baggage into a header record. Forward baggage to trusted destinations.
