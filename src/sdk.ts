@@ -152,23 +152,35 @@ function getSampler(options: TelemetryOptions, env: Environment) {
 // The span processor hands off the entire queue at once on flush and shutdown.
 // Wait before serialization and hold the slot through all transport retries.
 function limitTraceExports<T>(send: (value: T) => Promise<void>, limit: number, timeout: number) {
-  const waiting: (() => void)[] = [];
+  const waiting = new Set<() => void>();
   let active = 0;
   return async (value: T) => {
     let deadline: number | undefined;
     if (active < limit) active++;
     else {
       deadline = performance.now() + timeout;
-      await new Promise<void>((resolve) => waiting.push(resolve));
+      await new Promise<void>((resolve, reject) => {
+        const grant = () => {
+          clearTimeout(timer);
+          resolve();
+        };
+        const timer = setTimeout(() => {
+          waiting.delete(grant);
+          reject(new Error('Trace batch timed out waiting for an export slot'));
+        }, timeout);
+        waiting.add(grant);
+      });
     }
     try {
       if (deadline !== undefined && performance.now() >= deadline)
         throw new Error('Trace batch timed out waiting for an export slot');
       await send(value);
     } finally {
-      const next = waiting.shift();
-      if (next) next();
-      else active--;
+      const next = waiting.values().next().value;
+      if (next) {
+        waiting.delete(next);
+        next();
+      } else active--;
     }
   };
 }

@@ -336,3 +336,34 @@ test('disabled SDK is quiet and invalid configuration fails early', async () => 
     assert.throws(() => createTelemetry({ ...options, env: {} }));
   }
 });
+
+test('queued traces report expiry while the active export is still blocked', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const gate = Promise.withResolvers();
+  const errors = [];
+  const send = t.mock.method(globalThis, 'fetch', async () => {
+    await gate.promise;
+    return new Response(null);
+  });
+  const sdk = createTelemetry({
+    env: { OTEL_BSP_EXPORT_TIMEOUT: '100', OTEL_EXPORTER_OTLP_TIMEOUT: '10000' },
+    maxBatchSize: 1,
+    maxConcurrentTraceExports: 1,
+    onError: (_signal, error) => errors.push(error.message),
+  });
+  sdk.tracer.startSpan('active').end();
+  sdk.tracer.startSpan('waiting').end();
+  const stop = sdk.shutdown();
+  const rejected = assert.rejects(stop, /timed out/);
+  await nextTurn();
+  try {
+    assert.equal(send.mock.callCount(), 1);
+    t.mock.timers.tick(100);
+    await nextTurn();
+    assert.deepEqual(errors, ['Trace batch timed out waiting for an export slot']);
+  } finally {
+    gate.resolve();
+    await rejected;
+  }
+  assert.equal(send.mock.callCount(), 1);
+});
