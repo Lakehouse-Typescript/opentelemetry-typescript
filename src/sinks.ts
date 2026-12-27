@@ -176,3 +176,22 @@ export function httpExporter(options: HttpExporterOptions) {
     }
   });
 }
+
+/** Match DeliveryError and optionally narrow its retryable. */
+export function isDeliveryError<Value extends DeliveryError['retryable']>(
+  error: unknown,
+  retryable: Value,
+  ...others: Value[]
+): error is DeliveryError & { readonly retryable: Value };
+export function isDeliveryError(
+  error: unknown,
+  ...values: DeliveryError['retryable'][]
+): error is DeliveryError;
+export function isDeliveryError(
+  error: unknown,
+  ...values: DeliveryError['retryable'][]
+): error is DeliveryError {
+  return (
+    error instanceof DeliveryError && (values.length === 0 || values.includes(error.retryable))
+  );
+}

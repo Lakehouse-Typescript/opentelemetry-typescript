@@ -13,3 +13,4 @@ export {
   type ExportResult,
   type Requests,
 } from './protocol.js';
+export { isDeliveryError } from './sinks.js';

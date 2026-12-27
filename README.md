@@ -133,8 +133,10 @@ Use a private directory on persistent local storage. Restart with the same queue
 
 ## Handle errors
 
-Import `DeliveryError` from
-`opentelemetry-typescript/errors`. Use `retryable` and `retryAfterMs` to schedule the next delivery attempt.
+Import `isDeliveryError` from `opentelemetry-typescript` or
+`opentelemetry-typescript/errors`. `isDeliveryError(error, true)` narrows
+`error.retryable` to `true`. Use `error.retryAfterMs` to plan the next
+attempt.
 
 ## Development
 
