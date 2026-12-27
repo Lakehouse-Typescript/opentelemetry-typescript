@@ -131,6 +131,11 @@ npx opentelemetry serve --forward https://collector.example.org \
 
 Use a private directory on persistent local storage. Restart with the same queue path and upstream URL. Watch `otelcol_exporter_queue_size` and `otelcol_exporter_queue_failed` on `/metrics`. For a permanent failure, correct the cause and append `--retry-failed` to the startup command once. The [delivery guide](FEATURES.md#durable-forwarding) explains acknowledgement, capacity, retries and duplicate delivery.
 
+## Handle errors
+
+Import `DeliveryError` from
+`opentelemetry-typescript/errors`. Use `retryable` and `retryAfterMs` to schedule the next delivery attempt.
+
 ## Development
 
 | Command | Purpose |
