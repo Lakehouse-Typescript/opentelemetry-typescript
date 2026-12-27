@@ -75,6 +75,11 @@ try {
 
 Create one SDK per service and reuse its instruments across requests. `withSpan` keeps the span active across awaits, records thrown errors and ends the span. `forceFlush()` exports pending batches and collects metrics. `shutdown()` performs a final collection and releases resources. Each call returns a promise.
 
+When forwarding batches with `httpSink` from `opentelemetry-typescript/collector`, pass
+`httpSink({ endpoint, signal: controller.signal })` to share an `AbortController`
+across deliveries. Calling `controller.abort()` interrupts active response reads
+and retry waits. Use `timeoutMs` to set a separate deadline for each delivery.
+
 ### Propagate context across services
 
 Add this handler alongside the `sdk` declaration above. It keeps the
