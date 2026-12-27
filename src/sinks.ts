@@ -62,6 +62,8 @@ export interface HttpExporterOptions {
   headers?: Record<string, string>;
   gzip?: boolean;
   timeoutMs?: number;
+  /** Cancel active deliveries, including retry waits, when the exporter shuts down. */
+  signal?: AbortSignal;
   maxAttempts?: number;
   maxResponseBytes?: number;
   fetch?: typeof globalThis.fetch;
@@ -81,23 +83,29 @@ function retryDelay(header: string | null) {
   return Number.isFinite(time) ? Math.max(0, time - Date.now()) : undefined;
 }
 
-async function readLimited(response: Response, maxBytes: number) {
+async function readLimited(response: Response, maxBytes: number, signal: AbortSignal) {
   const chunks: Uint8Array[] = [];
   let length = 0;
   if (response.body) {
     const reader = response.body.getReader();
+    const cancel = () => {
+      void reader.cancel(signal.reason).catch(() => {});
+    };
+    signal.addEventListener('abort', cancel, { once: true });
     try {
       while (true) {
         const { value, done } = await reader.read();
+        signal.throwIfAborted();
         if (done) break;
         length += value.length;
         if (length > maxBytes) {
-          await reader.cancel().catch(() => {});
+          cancel();
           throw new DeliveryError('OTLP response exceeds the configured size limit', false);
         }
         chunks.push(value);
       }
     } finally {
+      signal.removeEventListener('abort', cancel);
       reader.releaseLock();
     }
   }
@@ -129,10 +137,13 @@ export function httpExporter(options: HttpExporterOptions) {
   const send = options.fetch ?? globalThis.fetch;
   return createExporter(encoding, async (kind, encoded) => {
     const deadline = Date.now() + timeout;
-    const signal = AbortSignal.timeout(timeout);
+    options.signal?.throwIfAborted();
+    const timer = AbortSignal.timeout(timeout);
+    const signal = options.signal ? AbortSignal.any([options.signal, timer]) : timer;
     const body = Uint8Array.from(options.gzip ? await compress(encoded) : encoded);
     for (let attempt = 1; ; attempt++) {
       try {
+        signal.throwIfAborted();
         const response = await send(paths.get(kind)!, {
           method: 'POST',
           headers,
@@ -140,15 +151,16 @@ export function httpExporter(options: HttpExporterOptions) {
           signal,
           redirect: 'manual',
         });
-        if (response.status !== 200) {
-          await response.body?.cancel().catch(() => {});
+        if (signal.aborted || response.status !== 200) {
+          void response.body?.cancel(signal.reason).catch(() => {});
+          signal.throwIfAborted();
           throw new DeliveryError(
             'OTLP request returned HTTP ' + response.status,
             [408, 429, 502, 503, 504].includes(response.status),
             retryDelay(response.headers.get('retry-after')),
           );
         }
-        const data = await readLimited(response, limit);
+        const data = await readLimited(response, limit, signal);
         try {
           const type = response.headers.get('content-type')?.split(';')[0]?.trim().toLowerCase();
           if (type && type !== contentTypes[encoding]) throw new Error('Unexpected content type');
@@ -157,6 +169,7 @@ export function httpExporter(options: HttpExporterOptions) {
           throw new DeliveryError('Invalid OTLP response', false, undefined, { cause });
         }
       } catch (cause) {
+        options.signal?.throwIfAborted();
         const error =
           cause instanceof DeliveryError
             ? cause
@@ -171,7 +184,10 @@ export function httpExporter(options: HttpExporterOptions) {
           signal.aborted
         )
           throw error;
-        await delay(wait, undefined, { signal });
+        await delay(wait, undefined, { signal }).catch((cause) => {
+          options.signal?.throwIfAborted();
+          throw cause;
+        });
       }
     }
   });

@@ -24,6 +24,7 @@
   "engines": {
     "node": ">=22.15.0"
   },
+  "main": "./dist/index.js",
   "exports": {
     "./errors": {
       "types": "./dist/error-catalog.d.ts",
@@ -52,7 +53,8 @@
     "./register": {
       "types": "./dist/register.d.ts",
       "import": "./dist/register.js"
-    }
+    },
+    "./package.json": "./package.json"
   },
   "types": "./dist/index.d.ts",
   "bin": {

@@ -417,3 +417,29 @@ test('collector drains a pending sink even if its client disconnects', async (t)
   assert.equal(result, false);
   assert.equal(c.stats().logs.accepted, 1);
 });
+
+test('HTTP exporter cancellation interrupts a pending response and stops retries', async () => {
+  const controller = new AbortController();
+  const reading = Promise.withResolvers();
+  const body = new ReadableStream({
+    pull() {
+      reading.resolve();
+    },
+  }, { highWaterMark: 0 });
+  let calls = 0;
+  const write = httpSink({
+    signal: controller.signal,
+    fetch: async () => {
+      calls++;
+      return new Response(body);
+    },
+  });
+  const result = write(logs);
+  await reading.promise;
+  const reason = new Error('shutting down');
+  controller.abort(reason);
+  await assert.rejects(result, (error) => error === reason);
+  assert.equal(body.locked, false);
+  await assert.rejects(write(logs), (error) => error === reason);
+  assert.equal(calls, 1);
+});

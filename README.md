@@ -2,7 +2,7 @@
 
 Collect OpenTelemetry traces, metrics, and logs from Node.js services with a TypeScript SDK and collector. Send data over OTLP/HTTP or OTLP/gRPC, inspect spans locally, or forward telemetry to an observability backend.
 
-[Quick start](#quick-start) · [Features](https://github.com/Lakehouse-Typescript/opentelemetry-typescript/blob/main/FEATURES.md) · [Collector](#start-a-collector) · [Development](#development)
+[Quick start](#quick-start) · [Trace HTTP](#trace-nodejs-http-and-fetch) · [Capture and replay](#capture-and-replay) · [Features](https://github.com/Lakehouse-Typescript/opentelemetry-typescript/blob/main/FEATURES.md) · [Collector](#start-a-collector) · [Development](#development)
 
 Node.js 22.15+ · ES modules · [Apache 2.0](LICENSE)
 
@@ -10,7 +10,8 @@ Node.js 22.15+ · ES modules · [Apache 2.0](LICENSE)
 
 The installed command is `opentelemetry`. Its aliases are `opentelemetry-ts` and `opentelemetry-typescript`.
 
-Install the package and run the bundled example in your project.
+Run the bundled checkout example for a self-contained trace. To send data
+from a separate process, [start a collector](#start-a-collector) and point the SDK at its URL.
 
 ```sh
 npm install opentelemetry-typescript
