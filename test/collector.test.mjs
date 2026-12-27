@@ -421,11 +421,14 @@ test('collector drains a pending sink even if its client disconnects', async (t)
 test('HTTP exporter cancellation interrupts a pending response and stops retries', async () => {
   const controller = new AbortController();
   const reading = Promise.withResolvers();
-  const body = new ReadableStream({
-    pull() {
-      reading.resolve();
+  const body = new ReadableStream(
+    {
+      pull() {
+        reading.resolve();
+      },
     },
-  }, { highWaterMark: 0 });
+    { highWaterMark: 0 },
+  );
   let calls = 0;
   const write = httpSink({
     signal: controller.signal,
