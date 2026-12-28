@@ -283,23 +283,28 @@ test('point-level validation preserves good buckets, zero values and missing-val
   const metrics = data.resourceMetrics[0].scopeMetrics[0].metrics;
   const gauge = metrics[1].gauge.dataPoints;
   gauge.push(
-    { asInt: '0' },
-    { flags: 1 },
-    {},
-    { startTimeUnixNano: '10', timeUnixNano: '1', asDouble: 1 },
+    { timeUnixNano: '1', asInt: '0' },
+    { timeUnixNano: '1', flags: 1 },
+    { timeUnixNano: '1' },
   );
+  metrics[0].sum.dataPoints.push({ startTimeUnixNano: '10', timeUnixNano: '1', asDouble: 1 });
   const hist = metrics[2].histogram.dataPoints;
   hist.push(
-    { count: '5', sum: 4 },
-    { count: '1', bucketCounts: ['2'] },
-    { count: '1', explicitBounds: [1, 1], bucketCounts: ['0', '0', '1'] },
+    { timeUnixNano: '1', count: '5', sum: 4 },
+    { timeUnixNano: '1', count: '1', bucketCounts: ['2'] },
+    { timeUnixNano: '1', count: '1', explicitBounds: [1, 1], bucketCounts: ['0', '0', '1'] },
   );
-  metrics[3].exponentialHistogram.dataPoints.push({ count: '2', zeroCount: '3' });
+  metrics[3].exponentialHistogram.dataPoints.push({
+    timeUnixNano: '1',
+    count: '2',
+    zeroCount: '3',
+  });
   metrics.push({
     name: 'latency',
     summary: {
       dataPoints: [
         {
+          timeUnixNano: '1',
           count: '1',
           quantileValues: [
             { quantile: 0.9, value: 2 },
@@ -316,6 +321,58 @@ test('point-level validation preserves good buckets, zero values and missing-val
   assert.equal(accepted.length, 4);
   assert.equal(accepted[1].gauge.dataPoints[1].asInt, '0');
   assert.equal(accepted[2].histogram.dataPoints.length, 2);
+});
+
+test('metric timestamps and temporality follow the aggregation type', async (t) => {
+  const c = await start(t);
+  const gauge = {
+    startTimeUnixNano: '10',
+    timeUnixNano: '1',
+    asInt: '0',
+    exemplars: [{ timeUnixNano: '1' }, { timeUnixNano: '1', asDouble: 0 }],
+  };
+  const metrics = [
+    {
+      name: 'load',
+      gauge: { dataPoints: [gauge, { asDouble: 42 }, { timeUnixNano: '0', flags: 1 }] },
+    },
+    {
+      name: 'requests',
+      sum: {
+        dataPoints: [
+          { timeUnixNano: '1', asDouble: 3 },
+          { timeUnixNano: '2', asInt: '2' },
+        ],
+      },
+    },
+    {
+      name: 'latency',
+      histogram: { aggregationTemporality: 0, dataPoints: [{ timeUnixNano: '1' }] },
+    },
+    {
+      name: 'size',
+      exponentialHistogram: { aggregationTemporality: 3, dataPoints: [{ timeUnixNano: '1' }] },
+    },
+    { name: 'price', summary: { dataPoints: [{ timeUnixNano: '1', count: '0' }, {}] } },
+  ];
+  const batch = asBatch('metrics', { resourceMetrics: [{ scopeMetrics: [{ metrics }] }] });
+  for (const encoding of ['json', 'protobuf']) {
+    const result = await httpSink({ endpoint: c.url, encoding })(batch);
+    assert.equal(result.rejected, 7);
+    const accepted = c.batches.at(-1).request.resourceMetrics[0].scopeMetrics[0].metrics;
+    assert.deepEqual(
+      accepted.map((metric) => metric.name),
+      ['load', 'price'],
+    );
+    const [point] = accepted[0].data.value.dataPoints;
+    assert.equal(point.value.value, 0n);
+    assert.deepEqual(
+      point.exemplars.map((exemplar) => exemplar.value.value),
+      [0],
+    );
+  }
+  assert.equal(c.stats().metrics.accepted, 4);
+  assert.equal(c.stats().metrics.rejected, 14);
 });
 
 test('log records remain useful when optional correlation ids are invalid', async (t) => {

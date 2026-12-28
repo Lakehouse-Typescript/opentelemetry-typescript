@@ -13,6 +13,7 @@ The package combines the official [OpenTelemetry JavaScript SDKs](https://github
 | `opentelemetry-typescript/instrumentation` | `instrumentNode()` with HTTP, fetch and optional additional instrumentations |
 | `opentelemetry-typescript/register` | Preload and shared `telemetry` instance |
 | `opentelemetry-typescript/collector` | Programmatic server, processing and delivery |
+| `opentelemetry-typescript/errors` | `DeliveryError` and `isDeliveryError` for retry decisions |
 | `opentelemetry-typescript/protocol` | Generated schemas, typed batches, JSON and Protobuf conversions |
 
 ## SDK
@@ -26,9 +27,15 @@ The package combines the official [OpenTelemetry JavaScript SDKs](https://github
 - During flush and shutdown, each SDK sends at most 16 trace batches concurrently through its built-in HTTP or gRPC exporter. Set `maxConcurrentTraceExports` to a positive integer to match receiver capacity. Retries keep their slot. Time waiting for a slot counts toward `OTEL_BSP_EXPORT_TIMEOUT`. Custom sinks control their own concurrency.
 - Pass `onError(signal, error)` and `onPartialSuccess(signal, result)` for delivery diagnostics. Flush and shutdown surface recorded export failures. The partial result contains a rejected count and message.
 
+### Export deadlines
+
+Set a per-batch deadline with `OTEL_BSP_EXPORT_TIMEOUT` for traces, `OTEL_BLRP_EXPORT_TIMEOUT` for logs and `OTEL_METRIC_EXPORT_TIMEOUT` for metrics. Each defaults to 30 seconds. The metric interval also caps the metric deadline. These values use milliseconds.
+
+The first deadline to expire wins. For example, with a 5,000 ms trace deadline, a batch that waits 2,000 ms for an export slot has 3,000 ms left for delivery, including retries. The SDK cancels the built-in HTTP request or gRPC call on expiry. For a custom sink, the SDK stops waiting and ignores late results. The sink controls cancellation of its own work.
+
 ### Environment
 
-Explicit SDK export options take precedence over environment settings. Set `env: {}` to isolate a configuration. Values for header and resource lists use comma-separated `key=value` pairs with percent-encoded values.
+Explicit SDK export options take precedence over environment settings. Set `env: {}` to isolate a configuration. The SDK reads signal-specific export settings only for enabled signals. Values for header and resource lists use comma-separated `key=value` pairs with percent-encoded values.
 
 | Variable family | Supported settings |
 | --- | --- |
@@ -71,12 +78,16 @@ HTTP accepts `application/json` and `application/x-protobuf` with identity or gz
 
 ### Processing and delivery
 
-1. The collector checks span IDs, names and timing. Metric validation covers value presence, time ordering, bucket totals, bounds and summary quantiles. Invalid optional log IDs are cleared. The severity filter retains records with unspecified severity.
+1. The collector checks span IDs, names and timing. Metric points require a nonzero `timeUnixNano`. Sums and both histogram types use delta or cumulative temporality. Gauges use only the observation time. Validation also covers value presence, time ordering, bucket totals, bounds and summary quantiles. The collector keeps valid points when removing incomplete exemplars. Invalid optional log IDs are cleared. The severity filter retains records with unspecified severity.
 2. Configured resource attributes replace matching keys. Custom `processors` run in order and can mutate the typed batch. Key-based redaction runs last and covers nested structured values. Plain text and unlisted keys retain their contents.
-3. The collector awaits the sink and returns partial success for rejected items. Counts use spans, metric points or log records. Filtered records have their own counter. Use `collector.stats()` for a snapshot.
+3. The collector awaits the sink and returns partial success for rejected items. Counts use incoming spans, metric points or log records. When processors add records, the collector counts downstream rejections against the original input up to the number forwarded. Filtered records have their own counter. Use `collector.stats()` for a snapshot.
 4. A sink receives a discriminated `Batch`. It can complete synchronously or asynchronously, return `{ rejected, message }` for partial success, or throw to signal a delivery failure. Use `batchJson(batch)` for JSON-safe data including hex IDs and decimal 64-bit integers.
 
 The default embedded sink holds the latest 100 batches in memory. `memorySink(capacity)` lets tests choose the bound. `fileSink(path)` serializes appends and creates files with mode 0600. `httpSink(options)` returns a callable sink. `grpcSink(options)` exposes `write` and `close`. Close the gRPC client after draining the collector.
+
+Pass an `AbortSignal` as `signal` to either transport to cancel active deliveries and retry waits together. Calling `grpcSink`’s `close()` also cancels pending calls and releases the channel. The CLI drains the collector before closing its outbound connections.
+
+When an upstream asks a forwarding collector to wait, the collector passes the delay to its clients. HTTP uses `Retry-After` rounded up to whole seconds. gRPC uses `RetryInfo` with millisecond precision. Custom sinks can supply the delay by throwing `new DeliveryError('Busy', true, 1500)`.
 
 HTTP and gRPC exporters use a ten-second deadline, three attempts, jittered backoff and a 4 MiB response budget by default. HTTP retries transport failures and status 408, 429, 502, 503 and 504, honoring Retry-After within the deadline. gRPC honors RetryInfo and retries resource exhaustion only with server recovery guidance. Partial success ends the attempt sequence. Transport retries can deliver duplicates after a lost response. Default forwarding waits for upstream acknowledgement. Use file capture and explicit replay for offline workflows.
 

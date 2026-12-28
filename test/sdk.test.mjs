@@ -315,7 +315,14 @@ test('failed and partially accepted exports release their slots and report once'
 
 test('disabled SDK is quiet and invalid configuration fails early', async () => {
   const sdk = createTelemetry({
-    env: { OTEL_SDK_DISABLED: 'true', OTEL_EXPORTER_OTLP_ENDPOINT: 'invalid' },
+    env: {
+      OTEL_SDK_DISABLED: 'true',
+      OTEL_RESOURCE_ATTRIBUTES: 'invalid',
+      OTEL_EXPORTER_OTLP_ENDPOINT: 'invalid',
+      OTEL_TRACES_SAMPLER: 'invalid',
+      OTEL_BLRP_SCHEDULE_DELAY: '0',
+      OTEL_METRIC_EXPORT_INTERVAL: '0',
+    },
     sink: () => assert.fail(),
   });
   sdk.tracer.startSpan('ignored').end();
@@ -337,7 +344,7 @@ test('disabled SDK is quiet and invalid configuration fails early', async () => 
   }
 });
 
-test('queued traces report expiry while the active export is still blocked', async (t) => {
+test('active and queued traces time out while the transport is blocked', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const gate = Promise.withResolvers();
   const errors = [];
@@ -360,10 +367,160 @@ test('queued traces report expiry while the active export is still blocked', asy
     assert.equal(send.mock.callCount(), 1);
     t.mock.timers.tick(100);
     await nextTurn();
-    assert.deepEqual(errors, ['Trace batch timed out waiting for an export slot']);
+    assert.deepEqual(errors.sort(), [
+      'OTLP traces export timed out after 100 ms',
+      'Trace batch timed out waiting for an export slot',
+    ]);
+    assert.equal(send.mock.calls[0].arguments[1].signal.aborted, true);
   } finally {
     gate.resolve();
     await rejected;
   }
   assert.equal(send.mock.callCount(), 1);
+});
+
+test('disabled signals ignore their own settings while enabled signals still export', async () => {
+  const sink = memorySink();
+  const logsOnly = createTelemetry({
+    env: {
+      OTEL_TRACES_EXPORTER: 'none',
+      OTEL_TRACES_SAMPLER: 'invalid',
+      OTEL_BSP_MAX_QUEUE_SIZE: '0',
+      OTEL_METRICS_EXPORTER: 'none',
+      OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE: 'invalid',
+      OTEL_METRIC_EXPORT_INTERVAL: '0',
+    },
+    sink: sink.write,
+  });
+  logsOnly.logger.emit({ body: 'ok' });
+  await logsOnly.shutdown();
+  const tracesOnly = createTelemetry({
+    env: {
+      OTEL_LOGS_EXPORTER: 'none',
+      OTEL_BLRP_SCHEDULE_DELAY: '0',
+      OTEL_METRICS_EXPORTER: 'none',
+    },
+    sink: sink.write,
+  });
+  tracesOnly.tracer.startSpan('ok').end();
+  await tracesOnly.shutdown();
+  assert.deepEqual(
+    sink.batches.map((b) => b.signal),
+    ['logs', 'traces'],
+  );
+});
+
+test('instrumentation preserves thrown values even when error details are unreadable', async () => {
+  const sink = memorySink();
+  const sdk = createTelemetry({ env: {}, sink: sink.write });
+  const unreadable = Object.create(null);
+  const broken = Object.defineProperty(new Error('error'), 'stack', {
+    get() {
+      throw new Error('unreadable');
+    },
+  });
+  for (const failure of [unreadable, broken]) {
+    await assert.rejects(
+      sdk.withSpan('failure', () => {
+        throw failure;
+      }),
+      (error) => error === failure,
+    );
+  }
+  await sdk.shutdown();
+  assert.deepEqual(
+    spans(sink).map((s) => s.status.code),
+    [SpanStatusCode.ERROR, SpanStatusCode.ERROR],
+  );
+
+  const bad = createTelemetry({
+    env: {},
+    sink: () => {
+      throw unreadable;
+    },
+  });
+  bad.logger.emit({ body: 'failed' });
+  await assert.rejects(bad.shutdown(), (error) => error.cause === unreadable);
+});
+
+test('shutdown bounds custom exports per signal and ignores late results', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const errors = [];
+  const partial = [];
+  const gates = new Map();
+  const sdk = createTelemetry({
+    env: {
+      OTEL_BSP_EXPORT_TIMEOUT: '100',
+      OTEL_BLRP_EXPORT_TIMEOUT: '200',
+      OTEL_METRIC_EXPORT_TIMEOUT: '300',
+    },
+    sink: ({ signal }) => {
+      const gate = Promise.withResolvers();
+      gates.set(signal, gate);
+      return gate.promise;
+    },
+    onError: (signal, error) => errors.push([signal, error.message]),
+    onPartialSuccess: (signal) => partial.push(signal),
+  });
+  sdk.tracer.startSpan('pending').end();
+  sdk.logger.emit({ body: 'pending' });
+  sdk.meter.createCounter('pending').add(1);
+  const stop = assert.rejects(sdk.shutdown(), /traces export timed out/);
+  await nextTurn();
+  assert.equal(gates.size, 3);
+  for (const [i, signal] of ['traces', 'logs', 'metrics'].entries()) {
+    t.mock.timers.tick(100);
+    await nextTurn();
+    assert.equal(errors.length, i + 1);
+    assert.deepEqual(errors[i], [
+      signal,
+      'OTLP ' + signal + ' export timed out after ' + (i + 1) * 100 + ' ms',
+    ]);
+  }
+  await stop;
+  gates.get('traces').resolve({ rejected: 1, message: 'late' });
+  gates.get('logs').reject(new Error('late'));
+  gates.get('metrics').resolve();
+  await nextTurn();
+  assert.equal(errors.length, 3);
+  assert.deepEqual(partial, []);
+});
+
+test('a queued trace receives only the remaining export budget and releases its slot', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  let now = 0;
+  t.mock.method(performance, 'now', () => now);
+  const first = Promise.withResolvers();
+  const second = Promise.withResolvers();
+  const requests = [];
+  t.mock.method(globalThis, 'fetch', async (_url, { signal }) => {
+    requests.push(signal);
+    if (requests.length === 1) await first.promise;
+    if (requests.length === 2) await second.promise;
+    return new Response(null);
+  });
+  const sdk = createTelemetry({
+    env: { OTEL_BSP_EXPORT_TIMEOUT: '100' },
+    maxBatchSize: 1,
+    maxConcurrentTraceExports: 1,
+  });
+  sdk.tracer.startSpan('first').end();
+  sdk.tracer.startSpan('second').end();
+  const flush = assert.rejects(sdk.forceFlush(), /traces export timed out/);
+  await nextTurn();
+  now += 70;
+  t.mock.timers.tick(70);
+  first.resolve();
+  await nextTurn();
+  assert.equal(requests.length, 2);
+  t.mock.timers.tick(29);
+  assert.equal(requests[1].aborted, false);
+  t.mock.timers.tick(1);
+  await flush;
+  assert.equal(requests[0].aborted, false);
+  assert.equal(requests[1].aborted, true);
+  sdk.tracer.startSpan('third').end();
+  await sdk.shutdown();
+  assert.equal(requests.length, 3);
+  second.resolve();
 });

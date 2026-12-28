@@ -3,7 +3,10 @@ import { createServer, type IncomingMessage, type ServerResponse } from 'node:ht
 import { isIPv6 } from 'node:net';
 import { promisify } from 'node:util';
 import { gunzip } from 'node:zlib';
-import { Server, ServerCredentials, status, type handleUnaryCall } from '@grpc/grpc-js';
+import { create, toBinary } from '@bufbuild/protobuf';
+import { BinaryWriter } from '@bufbuild/protobuf/wire';
+import { AnySchema, DurationSchema, durationFromMs } from '@bufbuild/protobuf/wkt';
+import { Metadata, Server, ServerCredentials, status, type handleUnaryCall } from '@grpc/grpc-js';
 import {
   contentTypes,
   decodeBatch,
@@ -16,6 +19,7 @@ import {
 } from './protocol.js';
 import {
   createPipeline,
+  InvalidRejectionCount,
   PayloadTooLarge,
   integer,
   newStats,
@@ -68,6 +72,7 @@ class Failure extends Error {
     readonly http: number,
     readonly code: status,
     message: string,
+    readonly retryAfterMs?: number,
   ) {
     super(message);
   }
@@ -134,9 +139,35 @@ function failure(error: unknown) {
   if (error instanceof Failure) return error;
   if (error instanceof PayloadTooLarge)
     return new Failure(413, status.RESOURCE_EXHAUSTED, error.message);
-  return error instanceof DeliveryError && !error.retryable
-    ? new Failure(500, status.INTERNAL, 'Permanent export failure')
-    : new Failure(503, status.UNAVAILABLE, 'Telemetry export unavailable');
+  if (
+    error instanceof InvalidRejectionCount ||
+    (error instanceof DeliveryError && !error.retryable)
+  )
+    return new Failure(500, status.INTERNAL, 'Permanent export failure');
+  return new Failure(
+    503,
+    status.UNAVAILABLE,
+    'Telemetry export unavailable',
+    error instanceof DeliveryError ? error.retryAfterMs : undefined,
+  );
+}
+
+function retryMetadata(problem: Failure) {
+  if (problem.retryAfterMs === undefined) return;
+  // google.rpc.Status.details (field 3) carries RetryInfo.retry_delay (field 1).
+  const duration = durationFromMs(Math.min(problem.retryAfterMs, 315_576_000_000_000));
+  const detail = create(AnySchema, {
+    typeUrl: 'type.googleapis.com/google.rpc.RetryInfo',
+    value: new BinaryWriter().uint32(10).bytes(toBinary(DurationSchema, duration)).finish(),
+  });
+  const bytes = new BinaryWriter()
+    .raw(encodeError(problem.code, problem.message, 'protobuf'))
+    .uint32(26)
+    .bytes(toBinary(AnySchema, detail))
+    .finish();
+  const metadata = new Metadata();
+  metadata.set('grpc-status-details-bin', Buffer.from(bytes));
+  return metadata;
 }
 
 export async function startCollector(options: CollectorOptions = {}) {
@@ -244,7 +275,10 @@ export async function startCollector(options: CollectorOptions = {}) {
         res.setHeader('connection', 'close');
         req.resume();
       }
-      if (problem.http === 503) res.setHeader('retry-after', '1');
+      if (problem.http === 503) {
+        const delay = Math.min(problem.retryAfterMs ?? 1000, Number.MAX_SAFE_INTEGER);
+        res.setHeader('retry-after', Math.ceil(delay / 1000));
+      }
       if (problem.http === 401) res.setHeader('www-authenticate', 'Bearer');
       res
         .writeHead(problem.http, { 'content-type': contentTypes[encoding] })
@@ -289,7 +323,7 @@ export async function startCollector(options: CollectorOptions = {}) {
             (data) => done(null, data),
             (error) => {
               const problem = failure(error);
-              done({ code: problem.code, details: problem.message });
+              done({ code: problem.code, details: problem.message }, null, retryMetadata(problem));
             },
           );
         };

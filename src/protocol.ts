@@ -1,6 +1,7 @@
 import {
   fromBinary,
   fromJson,
+  ScalarType,
   toBinary,
   toJson,
   type DescMessage,
@@ -52,6 +53,36 @@ const rejectedFields = {
 };
 const utf8 = new TextDecoder('utf-8', { fatal: true });
 
+const integerTypes = new Set([
+  ScalarType.INT32,
+  ScalarType.UINT32,
+  ScalarType.FIXED32,
+  ScalarType.SFIXED32,
+  ScalarType.SINT32,
+  ScalarType.INT64,
+  ScalarType.UINT64,
+  ScalarType.FIXED64,
+  ScalarType.SFIXED64,
+  ScalarType.SINT64,
+]);
+const sources = Symbol('number sources');
+type WithSources = { [sources]?: Record<string, string> };
+
+// Move the decimal point exactly, then let Protobuf enforce the field's signedness and range.
+function integerJson(value: JsonValue, parent: object, key: string | number): JsonValue {
+  const token = (parent as WithSources)[sources]?.[key] ?? value;
+  if (typeof token !== 'string' || /^-?\d{1,20}$/.test(token)) return token;
+  const parts = /^(-?)(\d+)(?:\.(\d+))?(?:[eE]([+-]?\d+))?$/.exec(token);
+  if (!parts) throw new Error('Expected a decimal integer');
+  const [, sign, whole, fraction = '', exponent = '0'] = parts;
+  const digits = (whole + fraction).replace(/^0+/, '');
+  if (!digits) return '0';
+  const length = digits.length + Number(exponent) - fraction.length;
+  if (length < 1 || length > 20 || /[1-9]/.test(digits.slice(length)))
+    throw new Error('Expected an in-range integer');
+  return sign + digits.slice(0, length).padEnd(length, '0');
+}
+
 // Walk only schema fields. A future extension may have a different interpretation of traceId.
 function convertJson(
   schema: DescMessage,
@@ -69,36 +100,43 @@ function convertJson(
     if (item == null) continue;
     if (field.fieldKind === 'message')
       out[key] = convertJson(field.message, item, reading, depth + 1);
-    else if (field.fieldKind === 'list' && field.listKind === 'message') {
+    else if (field.fieldKind === 'list') {
       if (!Array.isArray(item)) throw new Error('Expected repeated ' + key);
-      out[key] = item.map((entry) => convertJson(field.message, entry, reading, depth + 1));
+      if (field.listKind === 'message')
+        out[key] = item.map((entry) => convertJson(field.message, entry, reading, depth + 1));
+      else if (reading && field.listKind === 'scalar' && integerTypes.has(field.scalar))
+        out[key] = item.map((entry, index) => integerJson(entry, item, index));
+      else out[key] = item;
     } else if (key === 'traceId' || key === 'spanId' || key === 'parentSpanId') {
       if (typeof item !== 'string' || (reading && (item.length % 2 || /[^a-fA-F0-9]/.test(item))))
         throw new Error('Expected hexadecimal ' + key);
       out[key] = reading
         ? Buffer.from(item, 'hex').toString('base64')
         : Buffer.from(item, 'base64').toString('hex');
-    } else {
-      if (field.fieldKind === 'enum' && typeof item !== 'number')
-        throw new Error('Expected numeric ' + key);
-      out[key] = item;
-    }
+    } else if (reading && field.fieldKind === 'enum') {
+      if (typeof item !== 'number') throw new Error('Expected numeric ' + key);
+      out[key] = Number(integerJson(item, value, key));
+    } else if (reading && field.fieldKind === 'scalar' && integerTypes.has(field.scalar)) {
+      out[key] = integerJson(item, value, key);
+    } else out[key] = item;
   }
   return out;
 }
 
 function readJson(bytes: Uint8Array | string) {
-  // Node exposes the source token to preserve unquoted 64-bit timestamps.
+  // Only integer fields need the original token. Preserve the JSON type for every other field.
   return JSON.parse(
     typeof bytes === 'string' ? bytes : utf8.decode(bytes),
-    (_key, value, ctx?: { source?: string }) =>
-      typeof value === 'number' &&
-      Number.isInteger(value) &&
-      !Number.isSafeInteger(value) &&
-      ctx?.source &&
-      /^-?\d+$/.test(ctx.source)
-        ? ctx.source
-        : value,
+    function (this: WithSources, key, value, ctx?: { source?: string }) {
+      if (
+        typeof value === 'number' &&
+        Number.isInteger(value) &&
+        ctx?.source &&
+        (!Number.isSafeInteger(value) || /[.eE]/.test(ctx.source))
+      )
+        (this[sources] ??= Object.create(null))[key] = ctx.source;
+      return value;
+    },
   ) as JsonValue;
 }
 
@@ -172,7 +210,7 @@ export function decodeResponse(
   const response =
     encoding === 'protobuf'
       ? fromBinary(schema, bytes)
-      : fromJson(schema, readJson(bytes), { ignoreUnknownFields: true });
+      : fromJson(schema, convertJson(schema, readJson(bytes), true));
   const partial = response.partialSuccess;
   if (!partial) return { rejected: 0, message: '' };
   const count =

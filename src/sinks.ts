@@ -22,6 +22,9 @@ export class DeliveryError extends Error {
   ) {
     super(message, options);
     this.name = 'DeliveryError';
+    if (retryAfterMs !== undefined)
+      this.retryAfterMs =
+        Number.isFinite(retryAfterMs) && retryAfterMs >= 0 ? Math.ceil(retryAfterMs) : undefined;
   }
 }
 
@@ -135,11 +138,15 @@ export function httpExporter(options: HttpExporterOptions) {
   const attempts = integer('maxAttempts', options.maxAttempts ?? 3, 1, 20);
   const limit = integer('maxResponseBytes', options.maxResponseBytes ?? 4 * 1024 * 1024);
   const send = options.fetch ?? globalThis.fetch;
-  return createExporter(encoding, async (kind, encoded) => {
+  return createExporter(encoding, async (kind, encoded, abort) => {
     const deadline = Date.now() + timeout;
-    options.signal?.throwIfAborted();
+    const cancelled =
+      abort && options.signal
+        ? AbortSignal.any([abort, options.signal])
+        : (abort ?? options.signal);
+    cancelled?.throwIfAborted();
     const timer = AbortSignal.timeout(timeout);
-    const signal = options.signal ? AbortSignal.any([options.signal, timer]) : timer;
+    const signal = cancelled ? AbortSignal.any([cancelled, timer]) : timer;
     const body = Uint8Array.from(options.gzip ? await compress(encoded) : encoded);
     for (let attempt = 1; ; attempt++) {
       try {
@@ -169,7 +176,7 @@ export function httpExporter(options: HttpExporterOptions) {
           throw new DeliveryError('Invalid OTLP response', false, undefined, { cause });
         }
       } catch (cause) {
-        options.signal?.throwIfAborted();
+        cancelled?.throwIfAborted();
         const error =
           cause instanceof DeliveryError
             ? cause
@@ -185,8 +192,8 @@ export function httpExporter(options: HttpExporterOptions) {
         )
           throw error;
         await delay(wait, undefined, { signal }).catch((cause) => {
-          options.signal?.throwIfAborted();
-          throw cause;
+          cancelled?.throwIfAborted();
+          throw new DeliveryError('OTLP transport timed out', true, undefined, { cause });
         });
       }
     }

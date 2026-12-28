@@ -66,6 +66,7 @@
     "dist",
     "examples",
     "FEATURES.md",
+    "GUIDE.md",
     "THIRD_PARTY_NOTICES.md"
   ],
   "scripts": {

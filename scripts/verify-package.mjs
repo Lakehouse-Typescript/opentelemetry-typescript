@@ -19,6 +19,8 @@ try {
     'dist/index.d.ts',
     'LICENSE',
     'README.md',
+    'GUIDE.md',
+    'FEATURES.md',
     'THIRD_PARTY_NOTICES.md',
   ])
     assert.ok(filenames.includes(name), name);

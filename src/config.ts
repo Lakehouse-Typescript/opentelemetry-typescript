@@ -33,8 +33,11 @@ export function configuredSink(
   enabled: (signal: Signal) => boolean = () => true,
 ) {
   const exporters = new Map<Signal, ReturnType<typeof createExporter>>();
+  const controller = new AbortController();
   const cleanup: (() => void)[] = [];
   const close = () => {
+    if (controller.signal.aborted) return;
+    controller.abort();
     for (const stop of cleanup) stop();
   };
   try {
@@ -83,6 +86,7 @@ export function configuredSink(
           signal,
           httpExporter({
             ...common,
+            signal: controller.signal,
             encoding: protocol === 'http/json' ? 'json' : 'protobuf',
             endpoint: endpoint || 'http://localhost:4318',
             urls: override ? { [signal]: override } : {},
@@ -95,7 +99,7 @@ export function configuredSink(
     throw error;
   }
   const write: Sink = (batch) => exporters.get(batch.signal)!.write(batch);
-  const writeProtobuf = (signal: Signal, bytes: Uint8Array) =>
-    exporters.get(signal)!.writeProtobuf(signal, bytes);
+  const writeProtobuf = (signal: Signal, bytes: Uint8Array, abort?: AbortSignal) =>
+    exporters.get(signal)!.writeProtobuf(signal, bytes, abort);
   return { write, writeProtobuf, close };
 }

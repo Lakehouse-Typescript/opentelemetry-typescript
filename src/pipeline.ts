@@ -4,7 +4,7 @@ import {
   decodeBatch,
   encodeBatch,
   resource,
-  type metrics,
+  metrics,
   type Batch,
   type Encoding,
   type ExportResult,
@@ -16,18 +16,19 @@ export type Sink = (batch: Batch) => void | ExportResult | Promise<void | Export
 // Collector batches can be edited by processors. Only SDK exports arrive already serialized.
 export function createExporter(
   encoding: Encoding,
-  send: (signal: Signal, bytes: Buffer) => Promise<ExportResult>,
+  send: (signal: Signal, bytes: Buffer, abort?: AbortSignal) => Promise<ExportResult>,
 ) {
   return {
     async write(batch: Batch) {
       return send(batch.signal, encodeBatch(batch, encoding));
     },
-    async writeProtobuf(signal: Signal, bytes: Uint8Array) {
+    async writeProtobuf(signal: Signal, bytes: Uint8Array, abort?: AbortSignal) {
+      abort?.throwIfAborted();
       const body =
         encoding === 'protobuf'
           ? Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength)
           : encodeBatch(decodeBatch(signal, bytes, 'protobuf'), 'json');
-      return send(signal, body);
+      return send(signal, body, abort);
     },
   };
 }
@@ -62,8 +63,10 @@ function sum(counts: readonly bigint[] = []) {
   return counts.reduce((total, value) => total + value, 0n);
 }
 
-function validPoint(point: Point) {
-  if (point.startTimeUnixNano > point.timeUnixNano) return false;
+function validPoint(point: Point, gauge: boolean) {
+  // Gauges represent a single observation, independent of any aggregation interval.
+  if (point.timeUnixNano === 0n || (!gauge && point.startTimeUnixNano > point.timeUnixNano))
+    return false;
   // OTLP's no-recorded-value flag explicitly marks a gap in a series.
   if (point.flags & 1) return true;
   if ('value' in point) return point.value.case !== undefined;
@@ -127,6 +130,12 @@ export function countItems(batch: Batch): number {
   return count;
 }
 
+export class InvalidRejectionCount extends RangeError {}
+
+export function validRejectionCount(rejected: number, sent: number) {
+  return Number.isSafeInteger(rejected) && rejected >= 0 && rejected <= sent;
+}
+
 export function createPipeline(options: ProcessingOptions, sink: Sink) {
   const keys = new Set(options.redactKeys?.map((key) => key.toLowerCase()));
   const attributes = Object.entries(options.resourceAttributes ?? {});
@@ -169,10 +178,26 @@ export function createPipeline(options: ProcessingOptions, sink: Sink) {
             const data = metric.data.value;
             if (!data) return false;
             const points: Point[] = data.dataPoints;
+            if (
+              !metric.name ||
+              ('aggregationTemporality' in data &&
+                data.aggregationTemporality !== metrics.AggregationTemporality.DELTA &&
+                data.aggregationTemporality !== metrics.AggregationTemporality.CUMULATIVE)
+            ) {
+              rejected += points.length;
+              return false;
+            }
             let kept = 0;
             for (const point of points) {
-              if (metric.name && validPoint(point)) points[kept++] = point;
-              else rejected++;
+              if (!validPoint(point, metric.data.case === 'gauge')) {
+                rejected++;
+                continue;
+              }
+              if ('exemplars' in point && point.exemplars.length)
+                point.exemplars = point.exemplars.filter(
+                  (sample) => sample.value.case !== undefined,
+                );
+              points[kept++] = point;
             }
             points.length = kept;
             return kept > 0;
@@ -202,16 +227,28 @@ export function createPipeline(options: ProcessingOptions, sink: Sink) {
     for (const process of options.processors ?? []) await process(batch);
     if (keys.size) redact(batch.request, keys);
     const sent = countItems(batch);
-    filtered += Math.max(0, received - filtered - rejected - sent);
+    const forwarded = Math.min(sent, received - filtered - rejected);
+    filtered = received - rejected - forwarded;
     const downstream = sent ? await sink(batch) : undefined;
+    const downstreamRejected = downstream?.rejected ?? 0;
+    // Acknowledged batches may contain accepted items, so retrying risks duplicates.
+    if (!validRejectionCount(downstreamRejected, sent))
+      throw new InvalidRejectionCount('Invalid downstream rejection count');
     const message = [
       rejected ? 'Invalid ' + batch.signal + ' records were rejected' : '',
       downstream?.message,
     ]
       .filter(Boolean)
       .join('. ');
-    rejected += integer('downstream rejected count', downstream?.rejected ?? 0, 0, sent);
-    return { received, filtered, accepted: sent - (downstream?.rejected ?? 0), rejected, message };
+    // A processor can add records. Attribute rejections conservatively within the input count.
+    const refused = Math.min(downstreamRejected, forwarded);
+    return {
+      received,
+      filtered,
+      accepted: forwarded - refused,
+      rejected: rejected + refused,
+      message,
+    };
   };
 }
 

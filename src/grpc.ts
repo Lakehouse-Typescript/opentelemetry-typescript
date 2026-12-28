@@ -19,6 +19,8 @@ export interface GrpcExporterOptions {
   credentials?: ChannelCredentials;
   headers?: Record<string, string>;
   timeoutMs?: number;
+  /** Cancel active calls, retry waits and future writes. */
+  signal?: AbortSignal;
   maxAttempts?: number;
   maxResponseBytes?: number;
   gzip?: boolean;
@@ -84,24 +86,38 @@ export function grpcExporter(options: GrpcExporterOptions) {
     },
   );
   const identity = (bytes: Buffer) => bytes;
-  const exporter = createExporter('protobuf', async (signal, bytes) => {
+  const controller = new AbortController();
+  const lifetime = options.signal
+    ? AbortSignal.any([controller.signal, options.signal])
+    : controller.signal;
+  const exporter = createExporter('protobuf', async (signal, bytes, abort) => {
+    const cancelled = AbortSignal.any(abort ? [lifetime, abort] : [lifetime]);
     const path = '/' + services[signal].typeName + '/Export';
     const deadline = Date.now() + timeoutMs;
     for (let attempt = 1; ; attempt++) {
+      cancelled.throwIfAborted();
       try {
         const result = await new Promise<Buffer>((resolve, reject) => {
-          client.makeUnaryRequest(
+          const call = client.makeUnaryRequest(
             path,
             identity,
             identity,
             bytes,
             metadata,
             { deadline },
-            (err, data) => (err ? reject(err) : resolve(data!)),
+            (err, data) => {
+              cancelled.removeEventListener('abort', cancel);
+              if (err) reject(err);
+              else resolve(data!);
+            },
           );
+          const cancel = () => call.cancel();
+          cancelled.addEventListener('abort', cancel, { once: true });
         });
+        cancelled.throwIfAborted();
         return decodeResponse(signal, result, 'protobuf');
       } catch (cause) {
+        cancelled.throwIfAborted();
         const code = (cause as ServiceError).code;
         const retryAfterMs = retryAfter(cause as ServiceError);
         const retry =
@@ -111,9 +127,17 @@ export function grpcExporter(options: GrpcExporterOptions) {
           Math.round(Math.min(5000, 200 * 2 ** (attempt - 1)) * (0.8 + Math.random() * 0.4));
         if (!retry || attempt >= attempts || Date.now() + wait >= deadline)
           throw new DeliveryError('OTLP gRPC export failed', retry, retryAfterMs, { cause });
-        await delay(wait);
+        await delay(wait, undefined, { signal: cancelled }).catch((error) => {
+          cancelled.throwIfAborted();
+          throw error;
+        });
       }
     }
   });
-  return { ...exporter, close: () => client.close() };
+  function close() {
+    if (controller.signal.aborted) return;
+    controller.abort();
+    client.close();
+  }
+  return { ...exporter, close };
 }

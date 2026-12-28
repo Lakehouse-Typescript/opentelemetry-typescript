@@ -2,7 +2,13 @@ import { createHash } from 'node:crypto';
 import { closeSync, constants, openSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { integer, countItems, PayloadTooLarge, type Sink } from './pipeline.js';
+import {
+  integer,
+  countItems,
+  PayloadTooLarge,
+  validRejectionCount,
+  type Sink,
+} from './pipeline.js';
 import {
   decodeBatch,
   encodeBatch,
@@ -211,11 +217,12 @@ export function openQueue(options: QueueOptions, sink: Sink, onError?: (error: u
         }
         const backoff = Math.min(60000, retryDelay * 2 ** Math.min(Number(row.attempts), 16));
         const guidance = error instanceof DeliveryError ? error.retryAfterMs : undefined;
+        const now = Date.now();
         const delay = Math.max(
           Math.ceil(backoff * (0.8 + Math.random() * 0.4)),
-          Math.min(guidance ?? 0, Number.MAX_SAFE_INTEGER - Date.now()),
+          Math.min(guidance ?? 0, Number.MAX_SAFE_INTEGER - now),
         );
-        retry.run(Date.now() + delay, id);
+        retry.run(now + delay, id);
         stats.retries++;
         report(error);
         return delay;
@@ -226,7 +233,7 @@ export function openQueue(options: QueueOptions, sink: Sink, onError?: (error: u
       stats.size--;
       stats.bytes -= payload.length;
       let rejected = result?.rejected ?? 0;
-      if (!Number.isSafeInteger(rejected) || rejected < 0 || rejected > count) {
+      if (!validRejectionCount(rejected, count)) {
         report(new DeliveryError('Invalid downstream rejection count', false));
         rejected = count;
       }
@@ -234,7 +241,7 @@ export function openQueue(options: QueueOptions, sink: Sink, onError?: (error: u
       stats.rejected += rejected;
       if (result && (rejected || result.message)) {
         try {
-          options.onPartialSuccess?.(signal, result);
+          options.onPartialSuccess?.(signal, { rejected, message: result.message });
         } catch (error) {
           report(error);
         }

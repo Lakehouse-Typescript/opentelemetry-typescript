@@ -149,9 +149,51 @@ function getSampler(options: TelemetryOptions, env: Environment) {
   return name.startsWith('parentbased_') ? new ParentBasedSampler({ root }) : root;
 }
 
+function exportError(cause: unknown): Error {
+  try {
+    return cause instanceof Error ? cause : new Error(String(cause), { cause });
+  } catch {
+    return new Error('OTLP export failed', { cause });
+  }
+}
+
+function metricOptions(options: TelemetryOptions, env: Environment) {
+  const interval = integer(
+    'metricIntervalMs',
+    options.metricIntervalMs ?? Number(env.OTEL_METRIC_EXPORT_INTERVAL || 60000),
+  );
+  const temporality =
+    options.metricTemporality ??
+    (env.OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE || 'cumulative').toLowerCase();
+  if (!['cumulative', 'delta', 'lowmemory'].includes(temporality))
+    throw new Error('Expected cumulative, delta or lowmemory metric temporality');
+  const cardinality = integer('metricCardinalityLimit', options.metricCardinalityLimit ?? 2000);
+  function selectAggregationTemporality(type: InstrumentType) {
+    const delta =
+      temporality !== 'cumulative' &&
+      (type === InstrumentType.COUNTER ||
+        type === InstrumentType.HISTOGRAM ||
+        (temporality === 'delta' && type === InstrumentType.OBSERVABLE_COUNTER));
+    return delta ? AggregationTemporality.DELTA : AggregationTemporality.CUMULATIVE;
+  }
+  return {
+    selectAggregationTemporality,
+    cardinalityLimits: { default: cardinality },
+    exportIntervalMillis: interval,
+    exportTimeoutMillis: Math.min(
+      interval,
+      integer('metricTimeout', Number(env.OTEL_METRIC_EXPORT_TIMEOUT || 30000)),
+    ),
+  };
+}
+
 // The span processor hands off the entire queue at once on flush and shutdown.
 // Wait before serialization and hold the slot through all transport retries.
-function limitTraceExports<T>(send: (value: T) => Promise<void>, limit: number, timeout: number) {
+function limitTraceExports<T>(
+  send: (value: T, remaining: number) => Promise<void>,
+  limit: number,
+  timeout: number,
+) {
   const waiting = new Set<() => void>();
   let active = 0;
   return async (value: T) => {
@@ -172,9 +214,9 @@ function limitTraceExports<T>(send: (value: T) => Promise<void>, limit: number, 
       });
     }
     try {
-      if (deadline !== undefined && performance.now() >= deadline)
-        throw new Error('Trace batch timed out waiting for an export slot');
-      await send(value);
+      const remaining = deadline === undefined ? timeout : Math.ceil(deadline - performance.now());
+      if (remaining <= 0) throw new Error('Trace batch timed out waiting for an export slot');
+      await send(value, remaining);
     } finally {
       const next = waiting.values().next().value;
       if (next) {
@@ -186,7 +228,11 @@ function limitTraceExports<T>(send: (value: T) => Promise<void>, limit: number, 
 }
 
 export function createTelemetry(options: TelemetryOptions = {}) {
-  const env = options.env ?? process.env;
+  const configured = options.env ?? process.env;
+  const disabled = configured.OTEL_SDK_DISABLED?.trim().toLowerCase() === 'true';
+  const env: Environment = disabled ? {} : configured;
+  const enabled = (signal: Signal) =>
+    !disabled && env['OTEL_' + signal.toUpperCase() + '_EXPORTER']?.trim().toLowerCase() !== 'none';
   const attrs = { ...pairs(env.OTEL_RESOURCE_ATTRIBUTES), ...options.resourceAttributes };
   const name =
     options.serviceName ??
@@ -196,25 +242,7 @@ export function createTelemetry(options: TelemetryOptions = {}) {
   if (options.serviceVersion) attrs['service.version'] = options.serviceVersion;
   const resource = defaultResource().merge(resourceFromAttributes(attrs));
   const scope = options.scope ?? name;
-  const sampler = getSampler(options, env);
-  const interval = integer(
-    'metricIntervalMs',
-    options.metricIntervalMs ?? Number(env.OTEL_METRIC_EXPORT_INTERVAL || 60000),
-  );
-  const temporality =
-    options.metricTemporality ??
-    (env.OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE || 'cumulative').toLowerCase();
-  if (!['cumulative', 'delta', 'lowmemory'].includes(temporality))
-    throw new Error('Expected cumulative, delta or lowmemory metric temporality');
-  const cardinality = integer('metricCardinalityLimit', options.metricCardinalityLimit ?? 2000);
-  function selectAggregationTemporality(type: InstrumentType) {
-    const delta =
-      temporality !== 'cumulative' &&
-      (type === InstrumentType.COUNTER ||
-        type === InstrumentType.HISTOGRAM ||
-        (temporality === 'delta' && type === InstrumentType.OBSERVABLE_COUNTER));
-    return delta ? AggregationTemporality.DELTA : AggregationTemporality.CUMULATIVE;
-  }
+
   function batchOptions(prefix: 'OTEL_BSP_' | 'OTEL_BLRP_') {
     const maxQueueSize = integer(
       'maxQueueSize',
@@ -239,15 +267,13 @@ export function createTelemetry(options: TelemetryOptions = {}) {
       ),
     };
   }
-  const traceBatch = batchOptions('OTEL_BSP_');
-  const logBatch = batchOptions('OTEL_BLRP_');
-  const traceConcurrency = integer(
-    'maxConcurrentTraceExports',
-    options.maxConcurrentTraceExports ?? 16,
-  );
-  const disabled = env.OTEL_SDK_DISABLED?.toLowerCase() === 'true';
-  const enabled = (signal: Signal) =>
-    !disabled && env['OTEL_' + signal.toUpperCase() + '_EXPORTER']?.trim().toLowerCase() !== 'none';
+  const traceBatch = enabled('traces') ? batchOptions('OTEL_BSP_') : undefined;
+  const logBatch = enabled('logs') ? batchOptions('OTEL_BLRP_') : undefined;
+  const metric = enabled('metrics') ? metricOptions(options, env) : undefined;
+  const sampler = traceBatch ? getSampler(options, env) : new AlwaysOffSampler();
+  const traceConcurrency = traceBatch
+    ? integer('maxConcurrentTraceExports', options.maxConcurrentTraceExports ?? 16)
+    : 0;
   const sink = options.sink;
   const destination = sink || disabled ? undefined : configuredSink(options, env, enabled);
   const write = sink
@@ -259,6 +285,7 @@ export function createTelemetry(options: TelemetryOptions = {}) {
   function exporter<T>(
     signal: Signal,
     serializer: { serializeRequest(value: T): Uint8Array | undefined },
+    timeout: number,
   ) {
     // A processor flushes its own signal between batches. Only the SDK waits for all three.
     const pending = new Set<Promise<void>>();
@@ -266,11 +293,26 @@ export function createTelemetry(options: TelemetryOptions = {}) {
       await Promise.all(pending);
     }
     drains.push(drain);
-    async function send(value: T) {
+    async function send(value: T, remaining = timeout) {
       if (!write) return;
-      const bytes = serializer.serializeRequest(value);
-      if (!bytes) throw new Error('Failed to serialize OTLP ' + signal);
-      const result = await write(signal, bytes);
+      // The processors can time out independently while their exporter still holds a drain open.
+      const controller = new AbortController();
+      let timer: NodeJS.Timeout | undefined;
+      const expired = new Promise<never>((_, reject) => {
+        timer = setTimeout(() => {
+          const error = new Error('OTLP ' + signal + ' export timed out after ' + timeout + ' ms');
+          reject(error);
+          controller.abort(error);
+        }, remaining);
+      });
+      let result: void | PartialResult;
+      try {
+        const bytes = serializer.serializeRequest(value);
+        if (!bytes) throw new Error('Failed to serialize OTLP ' + signal);
+        result = await Promise.race([write(signal, bytes, controller.signal), expired]);
+      } finally {
+        clearTimeout(timer);
+      }
       if (result && (result.rejected || result.message)) {
         try {
           options.onPartialSuccess?.(signal, result);
@@ -281,14 +323,14 @@ export function createTelemetry(options: TelemetryOptions = {}) {
     }
     const dispatch =
       signal === 'traces' && destination
-        ? limitTraceExports(send, traceConcurrency, traceBatch.exportTimeoutMillis)
+        ? limitTraceExports(send, traceConcurrency, timeout)
         : send;
     return {
       export(value: T, done: (result: ExportResult) => void) {
         const task = dispatch(value).then(
           () => done({ code: ExportResultCode.SUCCESS }),
           (cause) => {
-            const error = cause instanceof Error ? cause : new Error(String(cause));
+            const error = exportError(cause);
             failure ??= error;
             done({ code: ExportResultCode.FAILED, error });
             try {
@@ -307,45 +349,42 @@ export function createTelemetry(options: TelemetryOptions = {}) {
   }
   const tracerProvider = new TracerProvider({
     resource,
-    sampler: enabled('traces') ? sampler : new AlwaysOffSampler(),
+    sampler,
     spanLimits: options.spanLimits ?? {},
-    spanProcessors: !enabled('traces')
+    spanProcessors: !traceBatch
       ? []
       : [
           new BatchSpanProcessor({
             ...traceBatch,
-            exporter: exporter('traces', ProtobufTraceSerializer),
+            exporter: exporter('traces', ProtobufTraceSerializer, traceBatch.exportTimeoutMillis),
           }),
         ],
   });
   const loggerProvider = new LoggerProvider({
     resource,
-    processors: !enabled('logs')
+    processors: !logBatch
       ? []
       : [
           new BatchLogRecordProcessor({
             ...logBatch,
-            exporter: exporter('logs', ProtobufLogsSerializer),
+            exporter: exporter('logs', ProtobufLogsSerializer, logBatch.exportTimeoutMillis),
           }),
         ],
   });
   const meterProvider = new MeterProvider({
     resource,
-    views: options.views ?? [],
-    readers: !enabled('metrics')
+    views: metric ? (options.views ?? []) : [],
+    readers: !metric
       ? []
       : [
           new PeriodicExportingMetricReader({
+            cardinalityLimits: metric.cardinalityLimits,
+            exportIntervalMillis: metric.exportIntervalMillis,
+            exportTimeoutMillis: metric.exportTimeoutMillis,
             exporter: {
-              ...exporter('metrics', ProtobufMetricsSerializer),
-              selectAggregationTemporality,
+              ...exporter('metrics', ProtobufMetricsSerializer, metric.exportTimeoutMillis),
+              selectAggregationTemporality: metric.selectAggregationTemporality,
             },
-            cardinalityLimits: { default: cardinality },
-            exportIntervalMillis: interval,
-            exportTimeoutMillis: Math.min(
-              interval,
-              integer('metricTimeout', Number(env.OTEL_METRIC_EXPORT_TIMEOUT || 30000)),
-            ),
           }),
         ],
   });
@@ -399,9 +438,14 @@ export function createTelemetry(options: TelemetryOptions = {}) {
       try {
         return await fn(span);
       } catch (error) {
-        const message = error instanceof Error ? error.message : String(error);
-        span.recordException(error instanceof Error ? error : message);
-        span.setStatus({ code: SpanStatusCode.ERROR, message });
+        try {
+          const message = error instanceof Error ? error.message : String(error);
+          span.recordException(error instanceof Error ? error : message);
+          span.setStatus({ code: SpanStatusCode.ERROR, message });
+        } catch {
+          // An arbitrary thrown value can fail coercion or expose throwing getters.
+          span.setStatus({ code: SpanStatusCode.ERROR });
+        }
         throw error;
       } finally {
         span.end();

@@ -29,3 +29,31 @@ test('Node fetch propagates one trace to an HTTP server and records duration', a
   assert.equal(client.parentSpanId, spans.find((s) => s.name === 'load').spanId);
   assert.match(JSON.stringify(sink.batches.map(batchJson)), /http.client.request.duration/);
 });
+
+test('restarting instrumentation reapplies HTTP hooks with fresh settings and providers', async (t) => {
+  const { createServer } = await import('node:http');
+  const server = createServer((_req, res) => res.end('ok'));
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => server.close());
+  const url = 'http://127.0.0.1:' + server.address().port;
+  for (const [http, kinds] of [
+    [undefined, [2, 3]],
+    [{ disableIncomingRequestInstrumentation: true }, [3]],
+    [false, [3]],
+    [undefined, [2, 3]],
+  ]) {
+    const sink = memorySink();
+    const sdk = instrumentNode({ env: {}, http, sink: sink.write });
+    try {
+      await (await fetch(url)).text();
+    } finally {
+      await sdk.shutdown();
+    }
+    const spans = sink.batches
+      .filter((batch) => batch.signal === 'traces')
+      .flatMap((batch) =>
+        batch.request.resourceSpans.flatMap((g) => g.scopeSpans.flatMap((s) => s.spans)),
+      );
+    assert.deepEqual(spans.map((span) => span.kind).sort(), kinds);
+  }
+});
