@@ -2,7 +2,7 @@
 
 Trace a request across services, count completed orders and connect a log entry to the span that produced it. The SDK and collector exchange traces, metrics and logs over OTLP/HTTP or OTLP/gRPC.
 
-Node.js 22.15+ · [`opentelemetry-typescript` on npm](https://www.npmjs.com/package/opentelemetry-typescript) · [Features](https://github.com/Lakehouse-Typescript/opentelemetry-typescript/blob/main/FEATURES.md) · [Apache 2.0](LICENSE)
+Node.js 22.15+ · [`opentelemetry-typescript` on npm](https://www.npmjs.com/package/opentelemetry-typescript) · [Quick start](#quick-start) · [Features](https://github.com/Lakehouse-Typescript/opentelemetry-typescript/blob/main/FEATURES.md) · [Guide](https://github.com/Lakehouse-Typescript/opentelemetry-typescript/blob/main/GUIDE.md) · [Ecosystem](https://github.com/Lakehouse-Typescript/lakehouse-ecosystem-docs) · [Apache 2.0](LICENSE)
 
 ## Quick start
 
