@@ -129,3 +129,38 @@ redaction and byte limits after restart.
 npm run build
 node --test test/queue.test.mjs
 ```
+
+## Send retrieval traces to MLflow
+
+Set `signals: ['traces']` when a tracking server collects traces. The SDK posts each batch to `/v1/traces` under the endpoint. The experiment header selects the destination in MLflow.
+
+```ts
+import { createTelemetry } from 'opentelemetry-typescript';
+
+const sdk = createTelemetry({
+  serviceName: 'receipt-search',
+  endpoint: 'http://127.0.0.1:5000',
+  headers: { 'x-mlflow-experiment-id': '7' },
+  protocol: 'http/json',
+  signals: ['traces'],
+});
+
+try {
+  const traceId = await sdk.withSpan('retrieve', async (parent) => {
+    parent.setAttribute('snapshot.id', '9223372036854775807');
+    await sdk.withSpan('search', (span) => {
+      span.setAttribute('openinference.span.kind', 'RETRIEVER');
+      span.setAttribute('receipt.id', '9007199254740993');
+    });
+    return parent.spanContext().traceId;
+  });
+  await sdk.forceFlush();
+  console.log('MLflow trace', 'tr-' + traceId);
+} finally {
+  await sdk.shutdown();
+}
+```
+
+Pass wide identifiers as decimal strings to keep every digit. The HTTP JSON trace exporter uses the SDK’s JSON serializer directly and keeps integer attributes in OTLP decimal string form. The default protocol is HTTP protobuf.
+
+Choose any combination of `traces`, `metrics` and `logs`. By default, the SDK enables all three. Environment settings such as `OTEL_METRICS_EXPORTER=none` still apply. With `registerGlobals: true`, the SDK registers only the selected providers and includes context propagation with traces.

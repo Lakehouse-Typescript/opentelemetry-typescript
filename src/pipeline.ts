@@ -19,15 +19,21 @@ export function createExporter(
   send: (signal: Signal, bytes: Buffer, abort?: AbortSignal) => Promise<ExportResult>,
 ) {
   return {
+    encoding,
     async write(batch: Batch) {
       return send(batch.signal, encodeBatch(batch, encoding));
     },
-    async writeProtobuf(signal: Signal, bytes: Uint8Array, abort?: AbortSignal) {
+    async writeSerialized(
+      signal: Signal,
+      bytes: Uint8Array,
+      abort?: AbortSignal,
+      source: Encoding = 'protobuf',
+    ) {
       abort?.throwIfAborted();
       const body =
-        encoding === 'protobuf'
+        encoding === source
           ? Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength)
-          : encodeBatch(decodeBatch(signal, bytes, 'protobuf'), 'json');
+          : encodeBatch(decodeBatch(signal, bytes, source), encoding);
       return send(signal, body, abort);
     },
   };

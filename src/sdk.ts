@@ -16,6 +16,7 @@ import {
 import { AsyncLocalStorageContextManager } from '@opentelemetry/context-async-hooks';
 import {
   CompositePropagator,
+  hrTime,
   W3CBaggagePropagator,
   W3CTraceContextPropagator,
   ExportResultCode,
@@ -40,11 +41,8 @@ import {
   PeriodicExportingMetricReader,
   type ViewOptions,
 } from '@opentelemetry/sdk-metrics';
-import {
-  ProtobufLogsSerializer,
-  ProtobufMetricsSerializer,
-  ProtobufTraceSerializer,
-} from '@opentelemetry/otlp-transformer';
+import { ProtobufLogsSerializer, ProtobufTraceSerializer } from '@opentelemetry/otlp-transformer';
+import { exemplarHistograms } from './exemplars.js';
 import { configuredSink, pairs, type Environment, type ExportOptions } from './config.js';
 import { decodeBatch, type Signal, type ExportResult as PartialResult } from './protocol.js';
 import { integer, type Sink } from './pipeline.js';
@@ -62,6 +60,11 @@ export {
   TraceFlags,
   ValueType,
 } from '@opentelemetry/api';
+export type {
+  ExemplarHistogram,
+  ExemplarHistogramOptions,
+  ExemplarAttributes,
+} from './exemplars.js';
 export type { Environment, ExportOptions, Protocol } from './config.js';
 
 export interface TelemetryOptions extends ExportOptions {
@@ -72,6 +75,8 @@ export interface TelemetryOptions extends ExportOptions {
   sink?: Sink;
   env?: Environment;
   registerGlobals?: boolean;
+  /** Signals to export and register. Defaults to all signals enabled by the environment. */
+  signals?: readonly Signal[];
   sampler?: Sampler;
   sampleRatio?: number;
   spanLimits?: SpanLimits;
@@ -231,8 +236,15 @@ export function createTelemetry(options: TelemetryOptions = {}) {
   const configured = options.env ?? process.env;
   const disabled = configured.OTEL_SDK_DISABLED?.trim().toLowerCase() === 'true';
   const env: Environment = disabled ? {} : configured;
+  const selected = new Set(options.signals ?? ['traces', 'metrics', 'logs']);
+  for (const signal of selected) {
+    if (signal !== 'traces' && signal !== 'metrics' && signal !== 'logs')
+      throw new TypeError('Unknown telemetry signal ' + signal);
+  }
   const enabled = (signal: Signal) =>
-    !disabled && env['OTEL_' + signal.toUpperCase() + '_EXPORTER']?.trim().toLowerCase() !== 'none';
+    !disabled &&
+    selected.has(signal) &&
+    env['OTEL_' + signal.toUpperCase() + '_EXPORTER']?.trim().toLowerCase() !== 'none';
   const attrs = { ...pairs(env.OTEL_RESOURCE_ATTRIBUTES), ...options.resourceAttributes };
   const name =
     options.serviceName ??
@@ -278,7 +290,7 @@ export function createTelemetry(options: TelemetryOptions = {}) {
   const destination = sink || disabled ? undefined : configuredSink(options, env, enabled);
   const write = sink
     ? (signal: Signal, bytes: Uint8Array) => sink(decodeBatch(signal, bytes, 'protobuf'))
-    : destination?.writeProtobuf;
+    : destination?.writeSerialized;
   const drains: (() => Promise<void>)[] = [];
   let failure: Error | undefined;
 
@@ -356,7 +368,11 @@ export function createTelemetry(options: TelemetryOptions = {}) {
       : [
           new BatchSpanProcessor({
             ...traceBatch,
-            exporter: exporter('traces', ProtobufTraceSerializer, traceBatch.exportTimeoutMillis),
+            exporter: exporter(
+              'traces',
+              destination?.traceSerializer ?? ProtobufTraceSerializer,
+              traceBatch.exportTimeoutMillis,
+            ),
           }),
         ],
   });
@@ -371,6 +387,13 @@ export function createTelemetry(options: TelemetryOptions = {}) {
           }),
         ],
   });
+  const exemplars = exemplarHistograms(
+    resource,
+    { name: scope, ...(options.serviceVersion && { version: options.serviceVersion }) },
+    metric?.cardinalityLimits.default ?? 0,
+    metric?.selectAggregationTemporality(InstrumentType.HISTOGRAM) ??
+      AggregationTemporality.CUMULATIVE,
+  );
   const meterProvider = new MeterProvider({
     resource,
     views: metric ? (options.views ?? []) : [],
@@ -379,10 +402,11 @@ export function createTelemetry(options: TelemetryOptions = {}) {
       : [
           new PeriodicExportingMetricReader({
             cardinalityLimits: metric.cardinalityLimits,
+            metricProducers: [exemplars],
             exportIntervalMillis: metric.exportIntervalMillis,
             exportTimeoutMillis: metric.exportTimeoutMillis,
             exporter: {
-              ...exporter('metrics', ProtobufMetricsSerializer, metric.exportTimeoutMillis),
+              ...exporter('metrics', exemplars, metric.exportTimeoutMillis),
               selectAggregationTemporality: metric.selectAggregationTemporality,
             },
           }),
@@ -410,6 +434,7 @@ export function createTelemetry(options: TelemetryOptions = {}) {
   function shutdown() {
     return (closing ??= lifecycle('shutdown').finally(() => {
       for (const release of cleanup.reverse()) release();
+      exemplars.close();
       destination?.close();
     }));
   }
@@ -422,10 +447,14 @@ export function createTelemetry(options: TelemetryOptions = {}) {
       }
       cleanup.push(release);
     };
-    register(trace.setGlobalTracerProvider(tracerProvider), () => trace.disable());
-    register(metrics.setGlobalMeterProvider(meterProvider), () => metrics.disable());
-    register(logs.setGlobalLoggerProvider(loggerProvider), () => logs.disable());
-    register(propagation.setGlobalPropagator(propagator), () => propagation.disable());
+    if (selected.has('traces'))
+      register(trace.setGlobalTracerProvider(tracerProvider), () => trace.disable());
+    if (selected.has('metrics'))
+      register(metrics.setGlobalMeterProvider(meterProvider), () => metrics.disable());
+    if (selected.has('logs'))
+      register(logs.setGlobalLoggerProvider(loggerProvider), () => logs.disable());
+    if (selected.has('traces'))
+      register(propagation.setGlobalPropagator(propagator), () => propagation.disable());
   }
 
   async function withSpan<T>(
@@ -434,13 +463,19 @@ export function createTelemetry(options: TelemetryOptions = {}) {
     options: SpanOptions = {},
     parent: Context = context.active(),
   ): Promise<T> {
-    return tracer.startActiveSpan(name, options, parent, async (span) => {
+    // Use the same clock as metric exemplars, including for spans shorter than one millisecond.
+    const ownClock = options.startTime === undefined;
+    const timing = ownClock ? { ...options, startTime: hrTime() } : options;
+    return tracer.startActiveSpan(name, timing, parent, async (span) => {
       try {
         return await fn(span);
       } catch (error) {
         try {
           const message = error instanceof Error ? error.message : String(error);
-          span.recordException(error instanceof Error ? error : message);
+          span.recordException(
+            error instanceof Error ? error : message,
+            ownClock ? hrTime() : undefined,
+          );
           span.setStatus({ code: SpanStatusCode.ERROR, message });
         } catch {
           // An arbitrary thrown value can fail coercion or expose throwing getters.
@@ -448,7 +483,7 @@ export function createTelemetry(options: TelemetryOptions = {}) {
         }
         throw error;
       } finally {
-        span.end();
+        span.end(ownClock ? hrTime() : undefined);
       }
     });
   }
@@ -460,6 +495,7 @@ export function createTelemetry(options: TelemetryOptions = {}) {
     meterProvider,
     loggerProvider,
     withSpan,
+    createExemplarHistogram: exemplars.createExemplarHistogram,
     inject,
     extract,
     forceFlush: () => closing ?? lifecycle('forceFlush'),

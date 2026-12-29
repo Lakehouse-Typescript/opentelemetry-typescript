@@ -1,4 +1,5 @@
 import { credentials } from '@grpc/grpc-js';
+import { jsonTraceSerializer } from './trace-json.js';
 import { grpcExporter } from './grpc.js';
 import { httpExporter } from './sinks.js';
 import { integer, type createExporter, type Sink } from './pipeline.js';
@@ -99,7 +100,16 @@ export function configuredSink(
     throw error;
   }
   const write: Sink = (batch) => exporters.get(batch.signal)!.write(batch);
-  const writeProtobuf = (signal: Signal, bytes: Uint8Array, abort?: AbortSignal) =>
-    exporters.get(signal)!.writeProtobuf(signal, bytes, abort);
-  return { write, writeProtobuf, close };
+  const traceSerializer =
+    exporters.get('traces')?.encoding === 'json' ? jsonTraceSerializer : undefined;
+  const writeSerialized = (signal: Signal, bytes: Uint8Array, abort?: AbortSignal) =>
+    exporters
+      .get(signal)!
+      .writeSerialized(
+        signal,
+        bytes,
+        abort,
+        signal === 'traces' && traceSerializer ? 'json' : 'protobuf',
+      );
+  return { write, writeSerialized, traceSerializer, close };
 }

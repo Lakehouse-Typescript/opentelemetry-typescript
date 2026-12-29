@@ -7,6 +7,7 @@ import {
   type DescMessage,
   type JsonValue,
 } from '@bufbuild/protobuf';
+import { stringifyOtlp } from './otlp-json.js';
 import { BinaryWriter } from '@bufbuild/protobuf/wire';
 import {
   TraceService,
@@ -182,7 +183,7 @@ export function batchJson(batch: Batch): JsonValue {
 
 export function encodeBatch(batch: Batch, encoding: Encoding): Buffer {
   return encoding === 'json'
-    ? Buffer.from(JSON.stringify(batchJson(batch)))
+    ? Buffer.from(stringifyOtlp(batchJson(batch)))
     : Buffer.from(toBinary(services[batch.signal].method.export.input, batch.request));
 }
 

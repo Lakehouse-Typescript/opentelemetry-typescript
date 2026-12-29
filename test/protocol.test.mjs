@@ -100,3 +100,58 @@ test('JSON responses use OTLP field names and exact integer rules', () => {
     assert.throws(() => response(`{"partialSuccess":{"rejectedLogRecords":${count}}}`));
   }
 });
+
+test('OTLP JSON and capture replay preserve negative zero in scalars and repeated bounds', async () => {
+  const { jsonLine } = await import('opentelemetry-typescript');
+  const input = decode(
+    'metrics',
+    `{"resourceMetrics":[{"scopeMetrics":[{"metrics":[
+      {"name":"temperature","gauge":{"dataPoints":[{"asDouble":-0},{"asDouble":0}]}},
+      {"name":"levels","histogram":{"dataPoints":[{"explicitBounds":[-1,-0,1]}]}}
+    ]}]}]}`,
+  );
+  for (const batch of [
+    decodeBatch('metrics', encodeBatch(input, 'json'), 'json'),
+    decodeJsonLine(jsonLine(input)),
+  ]) {
+    const [gauge, histogram] = batchJson(batch).resourceMetrics[0].scopeMetrics[0].metrics;
+    assert.deepEqual(
+      gauge.gauge.dataPoints.map((p) => p.asDouble),
+      [-0, 0],
+    );
+    assert.deepEqual(histogram.histogram.dataPoints[0].explicitBounds, [-1, -0, 1]);
+  }
+  const data = decode('logs', logs('{"severityText":"-0","body":{"doubleValue":-0}}'));
+  const record = jsonRecord(decodeJsonLine(jsonLine(data)));
+  assert.equal(record.body.doubleValue, -0);
+  assert.equal(record.severityText, '-0');
+});
+
+test('fileSink snapshots each pending write and keeps working across serialization failures', async (t) => {
+  const { mkdtemp, readFile, rm } = await import('node:fs/promises');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const { fileSink } = await import('opentelemetry-typescript');
+  const dir = await mkdtemp(join(tmpdir(), 'otel-capture-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const path = join(dir, 'events.ndjson');
+  const write = fileSink(path);
+  const batch = decode('logs', logs('{"body":{"stringValue":"first"}}'));
+  const record = batch.request.resourceLogs[0].scopeLogs[0].logRecords[0];
+  const first = write(batch);
+  const invalid = write({
+    signal: 'logs',
+    get request() {
+      throw new Error('bad record');
+    },
+  });
+  record.body.value.value = 'second';
+  const second = write(batch);
+  record.body.value.value = 'changed again';
+  await Promise.all([first, assert.rejects(invalid, /bad record/), second]);
+  const lines = (await readFile(path, 'utf8')).trimEnd().split('\n');
+  assert.deepEqual(
+    lines.map((line) => jsonRecord(decodeJsonLine(line)).body.stringValue),
+    ['first', 'second'],
+  );
+});

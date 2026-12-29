@@ -27,6 +27,37 @@ The package combines the official [OpenTelemetry JavaScript SDKs](https://github
 - During flush and shutdown, each SDK sends at most 16 trace batches concurrently through its built-in HTTP or gRPC exporter. Set `maxConcurrentTraceExports` to a positive integer to match receiver capacity. Retries keep their slot. Time waiting for a slot counts toward `OTEL_BSP_EXPORT_TIMEOUT`. Custom sinks control their own concurrency.
 - Pass `onError(signal, error)` and `onPartialSuccess(signal, result)` for delivery diagnostics. Flush and shutdown surface recorded export failures. The partial result contains a rejected count and message.
 
+### Follow a histogram observation to its trace
+
+Use `createExemplarHistogram` when a latency chart should lead to the request that produced a measurement. The SDK sends the histogram through the same OTLP endpoint as its other metrics. Point the SDK at your collector with `OTEL_EXPORTER_OTLP_ENDPOINT`.
+
+```js
+import { readFile } from 'node:fs/promises';
+import { createTelemetry } from 'opentelemetry-typescript/sdk';
+
+const sdk = createTelemetry({ serviceName: 'catalog' });
+const latency = sdk.createExemplarHistogram('catalog.read.duration', {
+  unit: 's',
+  boundaries: [0.001, 0.005, 0.01, 0.05, 0.1, 1],
+});
+
+try {
+  await sdk.withSpan('read manifest', async () => {
+    const start = performance.now();
+    await readFile('package.json');
+    latency.record((performance.now() - start) / 1000, { operation: 'manifest' });
+  });
+} finally {
+  await sdk.shutdown();
+}
+```
+
+Use the same unit for measurements and bucket boundaries. Each finite, nonnegative observation contributes to the count, sum, minimum, maximum and bucket counts. Bounds are inclusive and strictly increasing. The final bucket collects larger values.
+
+For each attribute set and bucket, the most recent measurement under a valid sampled span carries its value, observation time, trace ID and span ID. Pass an explicit OpenTelemetry context as the third argument to `record` to select a parent. Each export interval starts with fresh exemplars, including when counts are cumulative. Trace and span IDs stay on the exemplar so metric labels keep their usual cardinality.
+
+Choose a distinct metric name and use string, boolean or finite numeric attributes. The SDK applies `metricCardinalityLimit` per instrument and reserves one series for `otel.metric.overflow=true`. This dedicated metric producer uses the supplied boundaries directly. Regular meter instruments continue to use the configured views.
+
 ### Export deadlines
 
 Set a per-batch deadline with `OTEL_BSP_EXPORT_TIMEOUT` for traces, `OTEL_BLRP_EXPORT_TIMEOUT` for logs and `OTEL_METRIC_EXPORT_TIMEOUT` for metrics. Each defaults to 30 seconds. The metric interval also caps the metric deadline. These values use milliseconds.

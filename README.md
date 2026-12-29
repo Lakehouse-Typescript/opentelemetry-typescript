@@ -1,27 +1,31 @@
-# OpenTelemetry TypeScript — OTLP collector and Node.js SDK
+# OpenTelemetry TypeScript
 
-Trace a request across services, count completed orders and connect a log entry to the span that produced it. The SDK and collector exchange traces, metrics and logs over OTLP/HTTP or OTLP/gRPC.
+Follow a request across services and see which operation produced a log entry. The Node.js SDK sends traces, metrics and logs to the collector over OTLP using HTTP or gRPC.
 
 Node.js 22.15+ · [`opentelemetry-typescript` on npm](https://www.npmjs.com/package/opentelemetry-typescript) · [Quick start](#quick-start) · [Features](https://github.com/Lakehouse-Typescript/opentelemetry-typescript/blob/main/FEATURES.md) · [Guide](https://github.com/Lakehouse-Typescript/opentelemetry-typescript/blob/main/GUIDE.md) · [Ecosystem](https://github.com/Lakehouse-Typescript/lakehouse-ecosystem-docs) · [Apache 2.0](LICENSE)
 
 ## Quick start
 
-Run the bundled [checkout example](examples/checkout.mjs) in your project.
+Try the bundled [checkout example](examples/checkout.mjs). It records one order and sends the results to a temporary collector on a free local port.
 
 ```sh
 npm install opentelemetry-typescript
 node node_modules/opentelemetry-typescript/examples/checkout.mjs
 ```
 
-The example starts a temporary collector on a free local port and records one order. Look for two spans, one metric point and one log. The log shares its span ID with the child span, and the collector replaces the customer email with `[REDACTED]`.
+The `accepted` column shows two spans, one metric point and one log. In the JSON, the `Reserved inventory` log has the same span ID as the `reserve` span and the customer email appears as `[REDACTED]`.
 
 ## Start a collector
+
+To redact authorization data and customer email addresses, pass both keys to `--redact`.
 
 ```sh
 npx opentelemetry serve --redact authorization --redact customer.email
 ```
 
-The CLI listens on `127.0.0.1:4318` for HTTP and `127.0.0.1:4317` for gRPC. It writes one JSON line per batch to stdout and diagnostics to stderr. In a second terminal, send a sample and check the counters.
+The collector listens on `127.0.0.1:4318` for HTTP and `127.0.0.1:4317` for gRPC. It writes one JSON line per batch to stdout and diagnostics to stderr.
+
+In a second terminal, send a sample and check the counters.
 
 ```sh
 npx opentelemetry demo --endpoint http://127.0.0.1:4318
@@ -29,9 +33,7 @@ curl --fail http://127.0.0.1:4318/healthz
 curl --fail http://127.0.0.1:4318/metrics
 ```
 
-A ready collector returns `{"status":"ok"}`. Look for
-`otelcol_accepted_total` with the labels `traces`, `metrics` and `logs`.
-Run the demo again to see each counter increase.
+`/healthz` returns `{"status":"ok"}` when the collector is ready. In `/metrics`, look for `otelcol_accepted_total` with the labels `traces`, `metrics` and `logs`. Send another sample to see each counter rise.
 
 Use `Ctrl+C` to drain requests and close the listeners. Run `npx opentelemetry --help` for all options.
 

@@ -10,6 +10,7 @@ import {
   type Encoding,
   type Signal,
 } from './protocol.js';
+import { stringifyOtlp } from './otlp-json.js';
 import { createExporter, integer, type Sink } from './pipeline.js';
 
 const compress = promisify(gzip);
@@ -45,13 +46,15 @@ export function memorySink(capacity = 100) {
 }
 
 export function jsonLine(batch: Batch) {
-  return JSON.stringify({ signal: batch.signal, data: batchJson(batch) }) + '\n';
+  return stringifyOtlp({ signal: batch.signal, data: batchJson(batch) }) + '\n';
 }
 
 export function fileSink(path: string): Sink {
   let tail = Promise.resolve();
-  return (batch) => {
-    const write = tail.then(() => appendFile(path, jsonLine(batch), { mode: 0o600 }));
+  return async (batch) => {
+    // Callers can reuse the batch while earlier appends are still pending.
+    const line = jsonLine(batch);
+    const write = tail.then(() => appendFile(path, line, { mode: 0o600 }));
     tail = write.catch(() => {});
     return write;
   };

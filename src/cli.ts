@@ -47,6 +47,9 @@ Export options
   -h, --help            Show this help
   --version             Print the version
 
+Example:
+  ${cliName} serve --file telemetry.jsonl --no-grpc
+
 OTEL_COLLECTOR_TOKEN protects ingestion and /metrics. OTEL_EXPORTER_OTLP_*
 configures outbound delivery. Diagnostics go to stderr.`;
 
