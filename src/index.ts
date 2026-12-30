@@ -2,6 +2,8 @@ export * from './sdk.js';
 export * from './collector.js';
 export {
   batchJson,
+  createBatch,
+  createAttributes,
   decodeBatch,
   decodeJsonLine,
   encodeBatch,
@@ -9,6 +11,8 @@ export {
   encodeResponse,
   type Encoding,
   type Batch,
+  type AttributeValue,
+  type BatchInit,
   type Signal,
   type ExportResult,
   type Requests,

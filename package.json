@@ -79,7 +79,10 @@
     "test:go": "npm run build && node scripts/interop.mjs",
     "format:check": "prettier --check src test/*.mjs scripts examples",
     "example": "npm run build && node examples/checkout.mjs",
-    "test:package": "npm run build && node scripts/verify-package.mjs"
+    "test:package": "npm run build && node scripts/verify-package.mjs",
+    "lint": "node scripts/lint.mjs",
+    "lint:folders": "node scripts/lint.mjs --folders",
+    "lint:code": "oxlint . --disable-nested-config --format unix"
   },
   "dependencies": {
     "@bufbuild/protobuf": ">=2.17.0",
@@ -109,6 +112,7 @@
     "@opentelemetry/exporter-trace-otlp-http": ">=0.303.0",
     "@opentelemetry/exporter-trace-otlp-proto": ">=0.303.0",
     "@types/node": ">=22.15",
+    "oxlint": ">=1.95.0",
     "prettier": ">=3.10.3",
     "typescript": ">=5.9"
   }

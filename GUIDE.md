@@ -63,6 +63,28 @@ async function fulfill(request: Request, inventoryUrl: URL) {
 
 `extract` accepts a Headers object or a Node.js header record. `inject` writes W3C Trace Context and Baggage into a header record. Forward baggage to trusted destinations.
 
+## Build OTLP batches from native values
+
+Use `createBatch` to send an existing span, log record or metric point with its original timestamp and IDs. Supply nanoseconds as `bigint` and identifiers as byte arrays. `createAttributes` maps `bigint` to signed int64, `number` to double, and strings, booleans and byte arrays to their OTLP counterparts.
+
+```ts
+import { createAttributes, createBatch, httpSink } from 'opentelemetry-typescript';
+
+const record = {
+  timeUnixNano: 1798550000000000001n,
+  traceId: Buffer.from('0123456789abcdef0123456789abcdef', 'hex'),
+  spanId: Buffer.from('0123456789abcdef', 'hex'),
+  attributes: createAttributes({ request_id: 9007199254740993n, region: 'Zürich' }),
+};
+const batch = createBatch('logs', {
+  resourceLogs: [{ scopeLogs: [{ logRecords: [record] }] }],
+});
+const send = httpSink({ endpoint: 'http://127.0.0.1:4318', gzip: true });
+await send(batch);
+```
+
+Use `resourceSpans`, `resourceLogs` and `resourceMetrics` for their respective signals. `BatchInit<'traces'>` provides the input type for span builders. The builder accepts generated messages and reuses byte buffers. Keep their contents stable through encoding. Use the generated oneof fields for structured values such as arrays and nested log bodies.
+
 ## Capture and replay
 
 ```sh

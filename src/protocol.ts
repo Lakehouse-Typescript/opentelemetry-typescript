@@ -1,4 +1,5 @@
 import {
+  create,
   fromBinary,
   fromJson,
   ScalarType,
@@ -6,7 +7,9 @@ import {
   toJson,
   type DescMessage,
   type JsonValue,
+  type MessageInitShape,
 } from '@bufbuild/protobuf';
+import * as common from './gen/opentelemetry/proto/common/v1/common_pb.js';
 import { stringifyOtlp } from './otlp-json.js';
 import { BinaryWriter } from '@bufbuild/protobuf/wire';
 import {
@@ -25,7 +28,7 @@ import {
 export * as traces from './gen/opentelemetry/proto/trace/v1/trace_pb.js';
 export * as metrics from './gen/opentelemetry/proto/metrics/v1/metrics_pb.js';
 export * as logs from './gen/opentelemetry/proto/logs/v1/logs_pb.js';
-export * as common from './gen/opentelemetry/proto/common/v1/common_pb.js';
+export { common };
 export * as resource from './gen/opentelemetry/proto/resource/v1/resource_pb.js';
 
 export const services = {
@@ -155,6 +158,57 @@ export function decodeBatch<S extends Signal>(
 }
 
 const roots = { traces: 'resourceSpans', metrics: 'resourceMetrics', logs: 'resourceLogs' };
+
+export type BatchInit<S extends Signal> = {
+  [K in S]: Required<
+    Omit<
+      MessageInitShape<(typeof services)[K]['method']['export']['input']>,
+      '$unknown' | '$typeName'
+    >
+  >;
+}[S];
+
+/** Construct a signal-specific request from native protobuf values. */
+export function createBatch<S extends Signal>(signal: S, init: NoInfer<BatchInit<S>>): Batch<S> {
+  if (!Object.hasOwn(roots, signal)) throw new Error('Unknown OTLP signal');
+  if (
+    !init ||
+    !Array.isArray(Reflect.get(init, roots[signal])) ||
+    signals.some((other) => other !== signal && Object.hasOwn(init, roots[other]))
+  )
+    throw new Error('Expected ' + roots[signal] + ' for ' + signal);
+  const request = create(services[signal].method.export.input, init);
+  return { signal, request } as Batch<S>;
+}
+
+export type AttributeValue = string | number | bigint | boolean | Uint8Array;
+
+function scalar(value: AttributeValue): common.AnyValue['value'] {
+  switch (typeof value) {
+    case 'string':
+      return { case: 'stringValue', value };
+    case 'boolean':
+      return { case: 'boolValue', value };
+    case 'number':
+      return { case: 'doubleValue', value };
+    case 'bigint':
+      if (BigInt.asIntN(64, value) !== value)
+        throw new RangeError('Expected a signed 64-bit attribute');
+      return { case: 'intValue', value };
+    default:
+      if (value instanceof Uint8Array) return { case: 'bytesValue', value };
+      throw new TypeError('Expected a scalar OTLP attribute');
+  }
+}
+
+/** Map native scalar attributes to OTLP. Use bigint for int64 and number for double. */
+export function createAttributes(
+  values: Readonly<Record<string, AttributeValue>>,
+): common.KeyValue[] {
+  return Object.entries(values).map(([key, value]) =>
+    create(common.KeyValueSchema, { key, value: { value: scalar(value) } }),
+  );
+}
 
 /** Read one capture envelope using the same lossless integer handling as the receiver. */
 export function decodeJsonLine(text: string): Batch {
