@@ -58,6 +58,29 @@ For each attribute set and bucket, the most recent measurement under a valid sam
 
 Choose a distinct metric name and use string, boolean or finite numeric attributes. The SDK applies `metricCardinalityLimit` per instrument and reserves one series for `otel.metric.overflow=true`. This dedicated metric producer uses the supplied boundaries directly. Regular meter instruments continue to use the configured views.
 
+### Send native histograms to Prometheus
+
+Set the [OTLP histogram aggregation](https://opentelemetry.io/docs/specs/otel/metrics/sdk_exporters/otlp/) when a metric spans a wide range of values. The SDK selects base-2 exponential buckets for ordinary meter histograms. A matching view can select different buckets, and `createExemplarHistogram` keeps its supplied bounds.
+
+```js
+import { createTelemetry } from 'opentelemetry-typescript/sdk';
+
+const sdk = createTelemetry({
+  serviceName: 'shop',
+  signals: ['metrics'],
+  endpoint: 'http://127.0.0.1:9090/api/v1/otlp',
+  metricHistogramAggregation: 'base2_exponential_bucket_histogram',
+});
+try {
+  const duration = sdk.meter.createHistogram('order.duration', { unit: 's' });
+  for (const seconds of [0.125, 0.5, 2]) duration.record(seconds, { route: '/orders' });
+} finally {
+  await sdk.shutdown();
+}
+```
+
+Enable the Prometheus OTLP receiver and query `order_duration_seconds` for a Grafana heatmap or `histogram_count(order_duration_seconds)` for the observation count. The default temporality is cumulative. For delta exports, enable `otlp-deltatocumulative` on the receiver. The programmatic aggregation setting takes precedence over the environment.
+
 ### Export deadlines
 
 Set a per-batch deadline with `OTEL_BSP_EXPORT_TIMEOUT` for traces, `OTEL_BLRP_EXPORT_TIMEOUT` for logs and `OTEL_METRIC_EXPORT_TIMEOUT` for metrics. Each defaults to 30 seconds. The metric interval also caps the metric deadline. These values use milliseconds.
@@ -78,6 +101,7 @@ Explicit SDK export options take precedence over environment settings. Set `env:
 | `OTEL_EXPORTER_OTLP_{TRACES,METRICS,LOGS}_*` | Signal-specific settings override shared settings. HTTP signal endpoints are complete URLs |
 | `OTEL_BSP_*`, `OTEL_BLRP_*` | `MAX_QUEUE_SIZE`, `MAX_EXPORT_BATCH_SIZE`, `SCHEDULE_DELAY`, `EXPORT_TIMEOUT` |
 | `OTEL_METRIC_EXPORT_INTERVAL`, `OTEL_METRIC_EXPORT_TIMEOUT` | Collection interval and timeout in milliseconds |
+| `OTEL_EXPORTER_OTLP_METRICS_DEFAULT_HISTOGRAM_AGGREGATION` | `explicit_bucket_histogram` (default), `base2_exponential_bucket_histogram` |
 | `OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE` | `cumulative`, `delta`, `lowmemory` |
 
 ## Collector

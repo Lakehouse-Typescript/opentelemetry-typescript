@@ -1,5 +1,6 @@
 import {
   context,
+  diag,
   trace,
   metrics,
   logs,
@@ -36,6 +37,8 @@ import {
 import { LoggerProvider, BatchLogRecordProcessor } from '@opentelemetry/sdk-logs';
 import {
   AggregationTemporality,
+  AggregationType,
+  type AggregationOption,
   InstrumentType,
   MeterProvider,
   PeriodicExportingMetricReader,
@@ -83,6 +86,8 @@ export interface TelemetryOptions extends ExportOptions {
   views?: ViewOptions[];
   metricIntervalMs?: number;
   metricTemporality?: 'cumulative' | 'delta' | 'lowmemory';
+  /** Default aggregation for meter histograms. Instrument views take precedence. */
+  metricHistogramAggregation?: 'explicit_bucket_histogram' | 'base2_exponential_bucket_histogram';
   metricCardinalityLimit?: number;
   batchDelayMs?: number;
   maxQueueSize?: number;
@@ -172,6 +177,19 @@ function metricOptions(options: TelemetryOptions, env: Environment) {
     (env.OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE || 'cumulative').toLowerCase();
   if (!['cumulative', 'delta', 'lowmemory'].includes(temporality))
     throw new Error('Expected cumulative, delta or lowmemory metric temporality');
+  const histogram =
+    options.metricHistogramAggregation ??
+    env.OTEL_EXPORTER_OTLP_METRICS_DEFAULT_HISTOGRAM_AGGREGATION?.trim().toLowerCase();
+  const exponential = histogram === 'base2_exponential_bucket_histogram';
+  if (histogram && !exponential && histogram !== 'explicit_bucket_histogram') {
+    diag.warn('Unrecognized OTLP histogram aggregation, using the SDK default');
+  }
+  function selectAggregation(type: InstrumentType): AggregationOption {
+    // The SDK default honors explicit bucket boundaries supplied as instrument advice.
+    return type === InstrumentType.HISTOGRAM && exponential
+      ? { type: AggregationType.EXPONENTIAL_HISTOGRAM }
+      : { type: AggregationType.DEFAULT };
+  }
   const cardinality = integer('metricCardinalityLimit', options.metricCardinalityLimit ?? 2000);
   function selectAggregationTemporality(type: InstrumentType) {
     const delta =
@@ -182,6 +200,7 @@ function metricOptions(options: TelemetryOptions, env: Environment) {
     return delta ? AggregationTemporality.DELTA : AggregationTemporality.CUMULATIVE;
   }
   return {
+    selectAggregation,
     selectAggregationTemporality,
     cardinalityLimits: { default: cardinality },
     exportIntervalMillis: interval,
@@ -407,6 +426,7 @@ export function createTelemetry(options: TelemetryOptions = {}) {
             exportTimeoutMillis: metric.exportTimeoutMillis,
             exporter: {
               ...exporter('metrics', exemplars, metric.exportTimeoutMillis),
+              selectAggregation: metric.selectAggregation,
               selectAggregationTemporality: metric.selectAggregationTemporality,
             },
           }),

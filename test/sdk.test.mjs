@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { AggregationType } from '@opentelemetry/sdk-metrics';
 import assert from 'node:assert/strict';
 import { setImmediate as nextTurn, setTimeout as delay } from 'node:timers/promises';
 import {
@@ -164,6 +165,78 @@ for (const mode of ['delta', 'cumulative', 'lowmemory'])
       [2, mode === 'cumulative' ? 5 : 3],
     );
   });
+
+test('OTLP exponential histogram defaults keep explicit views, exemplars and counters independent', async () => {
+  const sink = memorySink();
+  const sdk = createTelemetry({
+    sink: sink.write,
+    env: {
+      OTEL_EXPORTER_OTLP_METRICS_DEFAULT_HISTOGRAM_AGGREGATION:
+        'BASE2_EXPONENTIAL_BUCKET_HISTOGRAM',
+      OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE: 'delta',
+    },
+    views: [
+      {
+        instrumentName: 'fixed',
+        aggregation: {
+          type: AggregationType.EXPLICIT_BUCKET_HISTOGRAM,
+          options: { boundaries: [0.5, 1] },
+        },
+      },
+    ],
+  });
+  const duration = sdk.meter.createHistogram('duration', { unit: 's' });
+  duration.record(0.25);
+  sdk.meter.createHistogram('fixed').record(0.75);
+  sdk.createExemplarHistogram('linked', { unit: 's', boundaries: [1] }).record(1);
+  sdk.meter.createCounter('orders').add(3);
+  await sdk.forceFlush();
+  duration.record(2);
+  await sdk.shutdown();
+
+  const [first, second] = sink.batches.map((batch) => {
+    const groups = batchJson(batch).resourceMetrics[0].scopeMetrics;
+    return Object.fromEntries(groups.flatMap((group) => group.metrics.map((m) => [m.name, m])));
+  });
+  assert.deepEqual(first.fixed.histogram.dataPoints[0].bucketCounts, ['0', '1', '0']);
+  assert.deepEqual(first.linked.histogram.dataPoints[0].bucketCounts, ['1', '0']);
+  assert.equal(first.orders.sum.dataPoints[0].asDouble, 3);
+  const one = first.duration.exponentialHistogram;
+  const two = second.duration.exponentialHistogram;
+  assert.equal(one.aggregationTemporality, 1);
+  assert.equal(two.aggregationTemporality, 1);
+  assert.equal(two.dataPoints[0].startTimeUnixNano, one.dataPoints[0].timeUnixNano);
+  assert.deepEqual(one.dataPoints[0].positive.bucketCounts, ['1']);
+  assert.deepEqual(two.dataPoints[0].positive.bucketCounts, ['1']);
+  assert.equal(one.dataPoints[0].sum, 0.25);
+  assert.equal(two.dataPoints[0].sum, 2);
+});
+
+test('histogram settings honor programmatic overrides and explicit instrument advice', async () => {
+  const explicit = 'explicit_bucket_histogram';
+  const exponential = 'base2_exponential_bucket_histogram';
+  for (const [setting, option, expected] of [
+    [undefined, undefined, 'histogram'],
+    ['unknown', undefined, 'histogram'],
+    [explicit, exponential, 'exponentialHistogram'],
+    [exponential, explicit, 'histogram'],
+  ]) {
+    const sink = memorySink();
+    const sdk = createTelemetry({
+      env: { OTEL_EXPORTER_OTLP_METRICS_DEFAULT_HISTOGRAM_AGGREGATION: setting },
+      metricHistogramAggregation: option,
+      sink: sink.write,
+    });
+    sdk.meter.createHistogram('size', { advice: { explicitBucketBoundaries: [2, 4] } }).record(3);
+    await sdk.shutdown();
+    const metric = batchJson(sink.batches[0]).resourceMetrics[0].scopeMetrics[0].metrics[0];
+    const point = metric[expected].dataPoints[0];
+    assert.equal(point.sum, 3);
+    if (expected === 'histogram') {
+      assert.deepEqual(point.explicitBounds, [2, 4]);
+    }
+  }
+});
 
 test('forceFlush and concurrent shutdown await exports and preserve error reporting', async () => {
   const gate = Promise.withResolvers();
