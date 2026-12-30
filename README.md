@@ -2,7 +2,7 @@
 
 Follow a request across services and see which operation produced a log entry. The Node.js SDK sends traces, metrics and logs to the collector over OTLP using HTTP or gRPC.
 
-Node.js 22.15+ · [`opentelemetry-typescript` on npm](https://www.npmjs.com/package/opentelemetry-typescript) · [Quick start](#quick-start) · [Features](https://github.com/Lakehouse-Typescript/opentelemetry-typescript/blob/main/FEATURES.md) · [Guide](https://github.com/Lakehouse-Typescript/opentelemetry-typescript/blob/main/GUIDE.md) · [Ecosystem](https://github.com/Lakehouse-Typescript/lakehouse-ecosystem-docs) · [Apache 2.0](LICENSE)
+Node.js 22.15+ · [`opentelemetry-typescript` on npm](https://www.npmjs.com/package/opentelemetry-typescript) · [Quick start](#quick-start) · [CLI](#command-line) · [Features](https://github.com/Lakehouse-Typescript/opentelemetry-typescript/blob/main/FEATURES.md) · [Guide](https://github.com/Lakehouse-Typescript/opentelemetry-typescript/blob/main/GUIDE.md) · [Ecosystem](https://github.com/Lakehouse-Typescript/lakehouse-ecosystem-docs) · [Apache 2.0](LICENSE)
 
 ## Quick start
 
@@ -36,5 +36,11 @@ curl --fail http://127.0.0.1:4318/metrics
 `/healthz` returns `{"status":"ok"}` when the collector is ready. In `/metrics`, look for `otelcol_accepted_total` with the labels `traces`, `metrics` and `logs`. Send another sample to see each counter rise.
 
 Use `Ctrl+C` to drain requests and close the listeners. Run `npx opentelemetry --help` for all options.
+
+## Command line
+
+Use `npx opentelemetry --help` for options and `npx opentelemetry --version` to check the installed version.
+
+Use `serve --file telemetry.jsonl` to keep the captured batches for `replay`. The [vector search walkthrough](https://github.com/Lakehouse-Typescript/lakehouse-ecosystem-docs/blob/main/docs/guides/traced-search.md) connects an individual request to its timing measurements.
 
 [Trace Node.js HTTP and fetch](https://github.com/Lakehouse-Typescript/opentelemetry-typescript/blob/main/GUIDE.md#trace-nodejs-http-and-fetch) · [Capture and replay](https://github.com/Lakehouse-Typescript/opentelemetry-typescript/blob/main/GUIDE.md#capture-and-replay) · [Forward telemetry](https://github.com/Lakehouse-Typescript/opentelemetry-typescript/blob/main/GUIDE.md#forward-to-an-upstream-endpoint) · [Notices](THIRD_PARTY_NOTICES.md)
