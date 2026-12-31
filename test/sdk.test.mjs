@@ -166,6 +166,59 @@ for (const mode of ['delta', 'cumulative', 'lowmemory'])
     );
   });
 
+test('a shared batch limit keeps delta histograms within the collector request budget', async (t) => {
+  const collector = await startCollector({ port: 0, maxRequestBytes: 4096 });
+  t.after(() => collector.close());
+  const sdk = createTelemetry({
+    env: {},
+    signals: ['metrics'],
+    endpoint: collector.url,
+    metricTemporality: 'delta',
+    maxBatchSize: 2,
+  });
+  const duration = sdk.meter.createHistogram('duration');
+  for (let i = 0; i < 5; i++) {
+    duration.record(i + 1, { route: 'x'.repeat(800) + i });
+  }
+  try {
+    await sdk.forceFlush();
+  } finally {
+    await sdk.shutdown();
+  }
+  assert.deepEqual(collector.batches.map(countItems), [2, 2, 1]);
+  const points = collector.batches.flatMap(
+    (batch) => batchJson(batch).resourceMetrics[0].scopeMetrics[0].metrics[0].histogram.dataPoints,
+  );
+  assert.deepEqual(
+    points.map((point) => point.sum),
+    [1, 2, 3, 4, 5],
+  );
+  assert.equal(new Set(points.map((point) => point.timeUnixNano)).size, 1);
+});
+
+test('metrics use an independent point limit and keep one request by default', async () => {
+  for (const [options, expected] of [
+    [{}, [5]],
+    [{ maxBatchSize: 1, maxMetricBatchSize: 2 }, [2, 2, 1]],
+  ]) {
+    const sink = memorySink();
+    const sdk = createTelemetry({ ...options, env: {}, sink: sink.write });
+    const counter = sdk.meter.createCounter('requests');
+    const gauge = sdk.meterProvider.getMeter('cache').createGauge('entries');
+    for (let i = 0; i < 3; i++) {
+      counter.add(1, { i });
+    }
+    gauge.record(1, { region: 'us' });
+    gauge.record(2, { region: 'eu' });
+    sdk.logger.emit({ body: 'first' });
+    sdk.logger.emit({ body: 'second' });
+    await sdk.shutdown();
+    const sizes = (signal) => sink.batches.filter((b) => b.signal === signal).map(countItems);
+    assert.deepEqual(sizes('metrics'), expected);
+    assert.deepEqual(sizes('logs'), options.maxBatchSize ? [1, 1] : [2]);
+  }
+});
+
 test('OTLP exponential histogram defaults keep explicit views, exemplars and counters independent', async () => {
   const sink = memorySink();
   const sdk = createTelemetry({
@@ -406,6 +459,9 @@ test('disabled SDK is quiet and invalid configuration fails early', async () => 
     { serviceName: ' ' },
     { sampleRatio: -1 },
     { metricIntervalMs: 0 },
+    { maxMetricBatchSize: 0 },
+    { maxMetricBatchSize: 1.5 },
+    { signals: ['metrics'], maxBatchSize: -1 },
     { maxQueueSize: 1, maxBatchSize: 3 },
     { maxConcurrentTraceExports: 0 },
     { maxConcurrentTraceExports: 1.5 },
@@ -455,6 +511,7 @@ test('active and queued traces time out while the transport is blocked', async (
 test('disabled signals ignore their own settings while enabled signals still export', async () => {
   const sink = memorySink();
   const logsOnly = createTelemetry({
+    maxMetricBatchSize: 0,
     env: {
       OTEL_TRACES_EXPORTER: 'none',
       OTEL_TRACES_SAMPLER: 'invalid',

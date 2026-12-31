@@ -91,7 +91,10 @@ export interface TelemetryOptions extends ExportOptions {
   metricCardinalityLimit?: number;
   batchDelayMs?: number;
   maxQueueSize?: number;
+  /** Limit spans, log records or metric data points per export. */
   maxBatchSize?: number;
+  /** Override maxBatchSize for metrics. With neither option, export one collection at a time. */
+  maxMetricBatchSize?: number;
   /** Concurrent trace batches sent by the built-in OTLP exporters. Defaults to 16. */
   maxConcurrentTraceExports?: number;
   onPartialSuccess?: (signal: Signal, result: PartialResult) => void;
@@ -191,6 +194,8 @@ function metricOptions(options: TelemetryOptions, env: Environment) {
       : { type: AggregationType.DEFAULT };
   }
   const cardinality = integer('metricCardinalityLimit', options.metricCardinalityLimit ?? 2000);
+  const batchKey = options.maxMetricBatchSize === undefined ? 'maxBatchSize' : 'maxMetricBatchSize';
+  const batchSize = options[batchKey];
   function selectAggregationTemporality(type: InstrumentType) {
     const delta =
       temporality !== 'cumulative' &&
@@ -202,12 +207,15 @@ function metricOptions(options: TelemetryOptions, env: Environment) {
   return {
     selectAggregation,
     selectAggregationTemporality,
-    cardinalityLimits: { default: cardinality },
-    exportIntervalMillis: interval,
-    exportTimeoutMillis: Math.min(
-      interval,
-      integer('metricTimeout', Number(env.OTEL_METRIC_EXPORT_TIMEOUT || 30000)),
-    ),
+    reader: {
+      cardinalityLimits: { default: cardinality },
+      ...(batchSize !== undefined && { maxExportBatchSize: integer(batchKey, batchSize) }),
+      exportIntervalMillis: interval,
+      exportTimeoutMillis: Math.min(
+        interval,
+        integer('metricTimeout', Number(env.OTEL_METRIC_EXPORT_TIMEOUT || 30000)),
+      ),
+    },
   };
 }
 
@@ -409,7 +417,7 @@ export function createTelemetry(options: TelemetryOptions = {}) {
   const exemplars = exemplarHistograms(
     resource,
     { name: scope, ...(options.serviceVersion && { version: options.serviceVersion }) },
-    metric?.cardinalityLimits.default ?? 0,
+    metric?.reader.cardinalityLimits.default ?? 0,
     metric?.selectAggregationTemporality(InstrumentType.HISTOGRAM) ??
       AggregationTemporality.CUMULATIVE,
   );
@@ -420,12 +428,10 @@ export function createTelemetry(options: TelemetryOptions = {}) {
       ? []
       : [
           new PeriodicExportingMetricReader({
-            cardinalityLimits: metric.cardinalityLimits,
+            ...metric.reader,
             metricProducers: [exemplars],
-            exportIntervalMillis: metric.exportIntervalMillis,
-            exportTimeoutMillis: metric.exportTimeoutMillis,
             exporter: {
-              ...exporter('metrics', exemplars, metric.exportTimeoutMillis),
+              ...exporter('metrics', exemplars, metric.reader.exportTimeoutMillis),
               selectAggregation: metric.selectAggregation,
               selectAggregationTemporality: metric.selectAggregationTemporality,
             },

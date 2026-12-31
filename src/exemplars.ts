@@ -15,12 +15,13 @@ import {
   AggregationTemporality,
   DataPointType,
   type CollectionResult,
+  type DataPoint,
   type Histogram,
   type HistogramMetricData,
   type ResourceMetrics,
   type ScopeMetrics,
 } from '@opentelemetry/sdk-metrics';
-import { decodeBatch, encodeBatch, metrics } from './protocol.js';
+import { type Batch, decodeBatch, encodeBatch, metrics } from './protocol.js';
 
 export interface ExemplarHistogramOptions {
   /** Unit of both recorded values and boundaries, for example "s" for seconds. */
@@ -38,11 +39,6 @@ interface Sample {
   time: HrTime;
   traceId: string;
   spanId: string;
-}
-interface LinkedPoint {
-  metric: number;
-  point: number;
-  samples: Sample[];
 }
 
 interface Series {
@@ -111,7 +107,8 @@ export function exemplarHistograms(
   temporality: AggregationTemporality,
 ) {
   const histograms = new Map<string, State>();
-  const snapshots = new WeakMap<ScopeMetrics, LinkedPoint[]>();
+  // The SDK splits a collection by copying groups and slicing arrays, retaining each point.
+  const snapshots = new WeakMap<DataPoint<Histogram>, Sample[]>();
   let enabled = limit > 0;
 
   function createExemplarHistogram(
@@ -204,7 +201,6 @@ export function exemplarHistograms(
   async function collect(): Promise<CollectionResult> {
     const endTime = hrTime();
     const group: ScopeMetrics = { scope, metrics: [] };
-    const links: LinkedPoint[] = [];
     for (const state of histograms.values()) {
       const { descriptor, series, start } = state;
       if (!series.size) continue;
@@ -216,15 +212,7 @@ export function exemplarHistograms(
       };
       for (const point of series.values()) {
         const { attributes, value } = point;
-        if (point.samples.size) {
-          links.push({
-            metric: group.metrics.length,
-            point: metric.dataPoints.length,
-            samples: [...point.samples.values()],
-          });
-          point.samples.clear();
-        }
-        metric.dataPoints.push({
+        const snapshot: DataPoint<Histogram> = {
           attributes,
           startTime: start,
           endTime,
@@ -232,7 +220,12 @@ export function exemplarHistograms(
             ...value,
             buckets: { boundaries: state.boundaries, counts: value.buckets.counts.slice() },
           },
-        });
+        };
+        metric.dataPoints.push(snapshot);
+        if (point.samples.size) {
+          snapshots.set(snapshot, [...point.samples.values()]);
+          point.samples.clear();
+        }
       }
       if (temporality === AggregationTemporality.DELTA) {
         series.clear();
@@ -240,31 +233,41 @@ export function exemplarHistograms(
       }
       group.metrics.push(metric);
     }
-    if (links.length) snapshots.set(group, links);
     return {
       resourceMetrics: { resource, scopeMetrics: group.metrics.length ? [group] : [] },
       errors: [],
     };
   }
 
-  // The JS transformer currently omits exemplars. Associate samples with this exact SDK
-  // collection, so native instruments with the same scope or name stay independent.
+  // The JS transformer omits exemplars. Only decode batches that contain sampled points.
   function serializeRequest(input: ResourceMetrics) {
     const bytes = ProtobufMetricsSerializer.serializeRequest(input);
-    const index = input.scopeMetrics.findIndex((group) => snapshots.has(group));
-    if (!bytes || index < 0) return bytes;
-    const source = input.scopeMetrics[index]!;
-    const batch = decodeBatch('metrics', bytes, 'protobuf');
-    const group = batch.request.resourceMetrics[0]?.scopeMetrics[index];
-    for (const { metric, point, samples } of snapshots.get(source)!) {
-      const encoded = group?.metrics[metric];
-      const data = encoded?.data;
-      const target = data?.case === 'histogram' ? data.value.dataPoints[point] : undefined;
-      if (!target || encoded?.name !== source.metrics[metric]!.descriptor.name)
-        throw new Error('OTLP histogram snapshot does not match the collected points');
-      target.exemplars = samples.map(exemplar);
+    if (!bytes || !histograms.size) {
+      return bytes;
     }
-    return encodeBatch(batch, 'protobuf');
+    let batch: Batch<'metrics'> | undefined;
+    for (const [i, group] of input.scopeMetrics.entries()) {
+      for (const [j, metric] of group.metrics.entries()) {
+        if (metric.dataPointType !== DataPointType.HISTOGRAM) {
+          continue;
+        }
+        for (const [k, point] of metric.dataPoints.entries()) {
+          const samples = snapshots.get(point);
+          if (!samples) {
+            continue;
+          }
+          batch ??= decodeBatch('metrics', bytes, 'protobuf');
+          const encoded = batch.request.resourceMetrics[0]?.scopeMetrics[i]?.metrics[j];
+          const data = encoded?.data;
+          const target = data?.case === 'histogram' ? data.value.dataPoints[k] : undefined;
+          if (!target || encoded?.name !== metric.descriptor.name) {
+            throw new Error('OTLP histogram snapshot does not match the collected points');
+          }
+          target.exemplars = samples.map(exemplar);
+        }
+      }
+    }
+    return batch ? encodeBatch(batch, 'protobuf') : bytes;
   }
 
   function close() {

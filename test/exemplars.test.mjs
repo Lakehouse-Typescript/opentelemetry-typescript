@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { setImmediate as nextTurn } from 'node:timers/promises';
 import {
   batchJson,
+  countItems,
   createTelemetry,
   decodeBatch,
   encodeBatch,
@@ -112,6 +113,54 @@ for (const protocol of ['http/protobuf', 'http/json', 'grpc']) {
     }
   });
 }
+
+test('split histograms keep trace links on their own series and collection', async () => {
+  const sink = memorySink();
+  const sdk = createTelemetry({ env: {}, sink: sink.write, maxMetricBatchSize: 2 });
+  // An ordinary histogram with the same scope and name shares the first batch.
+  sdk.meter.createHistogram('order.duration').record(10);
+  const duration = sdk.createExemplarHistogram('order.duration', options);
+  const other = sdk.createExemplarHistogram('wait.duration', options);
+  const parents = [];
+  for (let i = 0; i < 4; i++) {
+    await sdk.withSpan('order', (span) => {
+      parents.push(span.spanContext());
+      duration.record(i + 1, { i }, i === 1 ? ROOT_CONTEXT : undefined);
+      if (i === 0) {
+        other.record(0.5);
+      }
+    });
+  }
+  await sdk.forceFlush();
+  await sdk.shutdown();
+
+  const batches = sink.batches.filter((b) => b.signal === 'metrics');
+  assert.deepEqual(batches.map(countItems), [2, 2, 2, 2, 2, 2]);
+  const first = { batches: batches.slice(0, 3) };
+  const [native, ...series] = histograms(first).flatMap((h) => h.dataPoints);
+  assert.equal(native.sum, 10);
+  assert.deepEqual(native.exemplars, []);
+  assert.deepEqual(
+    series.map((p) => p.sum),
+    [1, 2, 3, 4],
+  );
+  for (const [i, point] of series.entries()) {
+    assert.equal(point.exemplars.length, i === 1 ? 0 : 1);
+    if (i !== 1) {
+      checkLink(point.exemplars[0], parents[i]);
+      assert.equal(point.exemplars[0].value.value, point.sum);
+    }
+  }
+  checkLink(histograms(first, 'wait.duration')[0].dataPoints[0].exemplars[0], parents[0]);
+  const second = { batches: batches.slice(3) };
+  for (const name of ['order.duration', 'wait.duration']) {
+    for (const histogram of histograms(second, name)) {
+      for (const point of histogram.dataPoints) {
+        assert.deepEqual(point.exemplars, []);
+      }
+    }
+  }
+});
 
 test('concurrent and nested spans supply their own IDs, and an explicit context takes precedence', async () => {
   const sink = memorySink();

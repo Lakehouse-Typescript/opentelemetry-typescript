@@ -37,6 +37,8 @@ try {
 
 Create one SDK per service and reuse its instruments across requests. `withSpan` keeps the span active across awaits, records thrown errors and ends the span. `forceFlush()` exports pending batches and collects metrics. `shutdown()` performs a final collection and releases resources. Each call returns a promise.
 
+If a collector rejects large metric exports with HTTP 413, try `maxMetricBatchSize: 512` in `createTelemetry`. A collection of 1,200 points then goes out in three requests of 512, 512 and 176 points. Each histogram counts as one point per attribute set, including its buckets and trace links. Check the encoded request size against your receiver's byte limit, especially for large labels or many buckets.
+
 When forwarding batches with `httpSink` from `opentelemetry-typescript/collector`, pass
 `httpSink({ endpoint, signal: controller.signal })` to share an `AbortController`
 across deliveries. Calling `controller.abort()` interrupts active response reads

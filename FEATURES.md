@@ -24,6 +24,7 @@ The package combines the official [OpenTelemetry JavaScript SDKs](https://github
 - Metrics support counters, up/down counters, gauges, histograms, observable instruments, views, a series cardinality limit and periodic collection. Cumulative collection is the default. Delta mode produces changes for counters, observable counters and histograms. Low-memory mode uses deltas for synchronous counters and histograms.
 - Logs support severity, structured bodies, events and automatic trace correlation.
 - Trace and log processors batch up to 512 records, queue up to 2,048 and use a 1,000 ms delay by default. Size queues for peak volume. The SDK can drop new records at capacity.
+- Set `maxBatchSize` to limit spans, log records or metric data points per request. Set `maxMetricBatchSize` to override that limit for metrics alone. Both options take positive integers. Without either option, each metric collection is sent in one request.
 - During flush and shutdown, each SDK sends at most 16 trace batches concurrently through its built-in HTTP or gRPC exporter. Set `maxConcurrentTraceExports` to a positive integer to match receiver capacity. Retries keep their slot. Time waiting for a slot counts toward `OTEL_BSP_EXPORT_TIMEOUT`. Custom sinks control their own concurrency.
 - Pass `onError(signal, error)` and `onPartialSuccess(signal, result)` for delivery diagnostics. Flush and shutdown surface recorded export failures. The partial result contains a rejected count and message.
 
