@@ -84,6 +84,8 @@ export interface TelemetryOptions extends ExportOptions {
   sampleRatio?: number;
   spanLimits?: SpanLimits;
   views?: ViewOptions[];
+  /** Include the SDK's span and log processor metrics in metric exports. */
+  processorMetrics?: boolean;
   metricIntervalMs?: number;
   metricTemporality?: 'cumulative' | 'delta' | 'lowmemory';
   /** Default aggregation for meter histograms. Instrument views take precedence. */
@@ -386,34 +388,6 @@ export function createTelemetry(options: TelemetryOptions = {}) {
       shutdown: drain,
     };
   }
-  const tracerProvider = new TracerProvider({
-    resource,
-    sampler,
-    spanLimits: options.spanLimits ?? {},
-    spanProcessors: !traceBatch
-      ? []
-      : [
-          new BatchSpanProcessor({
-            ...traceBatch,
-            exporter: exporter(
-              'traces',
-              destination?.traceSerializer ?? ProtobufTraceSerializer,
-              traceBatch.exportTimeoutMillis,
-            ),
-          }),
-        ],
-  });
-  const loggerProvider = new LoggerProvider({
-    resource,
-    processors: !logBatch
-      ? []
-      : [
-          new BatchLogRecordProcessor({
-            ...logBatch,
-            exporter: exporter('logs', ProtobufLogsSerializer, logBatch.exportTimeoutMillis),
-          }),
-        ],
-  });
   const exemplars = exemplarHistograms(
     resource,
     { name: scope, ...(options.serviceVersion && { version: options.serviceVersion }) },
@@ -435,6 +409,38 @@ export function createTelemetry(options: TelemetryOptions = {}) {
               selectAggregation: metric.selectAggregation,
               selectAggregationTemporality: metric.selectAggregationTemporality,
             },
+          }),
+        ],
+  });
+  const processorMetrics =
+    metric && options.processorMetrics ? { selfObsMeterProvider: meterProvider } : {};
+  const tracerProvider = new TracerProvider({
+    resource,
+    sampler,
+    spanLimits: options.spanLimits ?? {},
+    spanProcessors: !traceBatch
+      ? []
+      : [
+          new BatchSpanProcessor({
+            ...traceBatch,
+            ...processorMetrics,
+            exporter: exporter(
+              'traces',
+              destination?.traceSerializer ?? ProtobufTraceSerializer,
+              traceBatch.exportTimeoutMillis,
+            ),
+          }),
+        ],
+  });
+  const loggerProvider = new LoggerProvider({
+    resource,
+    processors: !logBatch
+      ? []
+      : [
+          new BatchLogRecordProcessor({
+            ...logBatch,
+            ...processorMetrics,
+            exporter: exporter('logs', ProtobufLogsSerializer, logBatch.exportTimeoutMillis),
           }),
         ],
   });

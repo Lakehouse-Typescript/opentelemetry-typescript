@@ -24,6 +24,66 @@ function spans(sink) {
       batchJson(b).resourceSpans.flatMap((g) => g.scopeSpans.flatMap((s) => s.spans)),
     );
 }
+function processorPoints(sink, name) {
+  return sink.batches
+    .filter((b) => b.signal === 'metrics')
+    .flatMap((b) => batchJson(b).resourceMetrics)
+    .flatMap((r) => r.scopeMetrics)
+    .flatMap((s) => s.metrics)
+    .filter((m) => m.name === 'otel.sdk.processor.' + name)
+    .flatMap((m) => m.sum.dataPoints)
+    .map((p) => [p.attributes.find((a) => a.key === 'error.type')?.value.stringValue, p.asDouble]);
+}
+
+test('processor metrics account for every span and log dropped from a full queue', async () => {
+  const sink = memorySink();
+  const sdk = createTelemetry({
+    env: {},
+    sink: sink.write,
+    processorMetrics: true,
+    maxQueueSize: 4,
+    maxBatchSize: 2,
+  });
+  for (let i = 0; i < 17; i++) {
+    sdk.tracer.startSpan('burst').end();
+    sdk.logger.emit({ body: i });
+  }
+  await sdk.shutdown();
+  for (const [signal, kind] of [
+    ['traces', 'span'],
+    ['logs', 'log'],
+  ]) {
+    const sent = sink.batches
+      .filter((b) => b.signal === signal)
+      .reduce((n, b) => n + countItems(b), 0);
+    assert.ok(sent > 0 && sent < 17);
+    assert.deepEqual(processorPoints(sink, kind + '.queue.capacity'), [[undefined, 4]]);
+    assert.deepEqual(
+      processorPoints(sink, kind + '.processed').filter(([error]) => error),
+      [['queue_full', 17 - sent]],
+    );
+  }
+});
+
+test('processor metrics distinguish exporter errors from sampling and queue loss', async () => {
+  const sink = memorySink();
+  const sdk = createTelemetry({
+    env: {},
+    processorMetrics: true,
+    sampleRatio: 0,
+    sink: (batch) => {
+      if (batch.signal === 'logs') throw new TypeError('offline');
+      return sink.write(batch);
+    },
+  });
+  sdk.tracer.startSpan('unsampled').end();
+  sdk.logger.emit({ body: 'failed' });
+  await assert.rejects(sdk.forceFlush(), /offline/);
+  await sdk.shutdown();
+  assert.deepEqual(processorPoints(sink, 'span.processed'), []);
+  assert.deepEqual(processorPoints(sink, 'log.processed').at(-1), ['TypeError', 1]);
+});
+
 test('parallel async tasks keep parentage and failures preserve the thrown error', async () => {
   const sink = memorySink();
   const sdk = createTelemetry({ sink: sink.write, env: {} });
