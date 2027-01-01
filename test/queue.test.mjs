@@ -424,3 +424,21 @@ test('a damaged payload is held while the next batch proceeds', async (t) => {
   assert.deepEqual(seen, ['two']);
   assert.deepEqual(errors, ['Invalid stored logs batch']);
 });
+
+test('readiness follows queued delivery through a retry and recovery', async t => {
+  const { start } = await fixture(t);
+  let offline = true;
+  const c = await start(async () => {
+    if (offline) throw new Error('offline');
+  }, { capacity: 2 }, { readinessFailureThreshold: 1 });
+  await put(c);
+  const read = async () => (await fetch(c.url + '/readyz')).json();
+  await until(async () => !(await read()).ready, 'failed forwarding');
+  const status = await read();
+  assert.ok(status.consecutiveFailures >= 1);
+  assert.equal(status.lastSuccessfulExport, null);
+  assert.equal(status.queueUtilization, 0.5);
+  offline = false;
+  await until(async () => (await read()).ready, 'readiness recovery');
+  assert.equal((await read()).queueUtilization, 0);
+});

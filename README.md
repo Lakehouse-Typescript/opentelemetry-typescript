@@ -13,7 +13,7 @@ npm install opentelemetry-typescript
 node node_modules/opentelemetry-typescript/examples/checkout.mjs
 ```
 
-The `accepted` column shows two spans, one metric point and one log. In the JSON, the `Reserved inventory` log has the same span ID as the `reserve` span and the customer email appears as `[REDACTED]`.
+The `accepted` column shows two spans, one log and metric points for the order and the SDK processors. The example enables `processorMetrics` so you can inspect queue capacity and delivery counts. In the JSON, the `Reserved inventory` log has the same span ID as the `reserve` span and the customer email appears as `[REDACTED]`.
 
 ## Start a collector
 
@@ -33,7 +33,7 @@ curl --fail http://127.0.0.1:4318/healthz
 curl --fail http://127.0.0.1:4318/metrics
 ```
 
-`/healthz` returns `{"status":"ok"}` when the collector is ready. In `/metrics`, look for `otelcol_accepted_total` with the labels `traces`, `metrics` and `logs`. Send another sample to see each counter rise.
+`/healthz` returns `{"status":"ok"}` while the collector is live. Use `/readyz` for traffic routing. It returns HTTP 503 during shutdown, when the persistent queue is full, or after `readinessFailureThreshold` consecutive failed or partially rejected deliveries (default 3). A successful delivery resets the failure count. The JSON includes `consecutiveFailures`, `lastSuccessfulExport` in UTC and `queueUtilization` as a fraction. In `/metrics`, look for `otelcol_accepted_total` with the labels `traces`, `metrics` and `logs`. Send another sample to see each counter rise.
 
 Use `Ctrl+C` to drain requests and close the listeners. Run `npx opentelemetry --help` for all options.
 

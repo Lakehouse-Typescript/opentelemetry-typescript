@@ -503,3 +503,20 @@ test('HTTP exporter cancellation interrupts a pending response and stops retries
   await assert.rejects(write(logs), (error) => error === reason);
   assert.equal(calls, 1);
 });
+
+test('readiness follows delivery failures and recovery independently of liveness', async t => {
+  let failing = true;
+  const c = await start(t, { readinessFailureThreshold: 2, sink() { if (failing) throw new Error('offline'); } });
+  const send = () => post(c, '/v1/logs', JSON.stringify(log([{}])));
+  await send();
+  assert.equal((await fetch(c.url + '/readyz')).status, 200);
+  await send();
+  assert.equal((await fetch(c.url + '/readyz')).status, 503);
+  assert.equal((await fetch(c.url + '/healthz')).status, 200);
+  failing = false;
+  await send();
+  const result = await (await fetch(c.url + '/readyz')).json();
+  assert.equal(result.ready, true);
+  assert.equal(result.consecutiveFailures, 0);
+  assert.ok(Date.parse(result.lastSuccessfulExport));
+});

@@ -7,7 +7,7 @@ import {
 
 const collector = await startCollector({ port: 0, redactKeys: ['customer.email'] });
 try {
-  const sdk = createTelemetry({ serviceName: 'orders', endpoint: collector.url, env: {} });
+  const sdk = createTelemetry({ serviceName: 'orders', endpoint: collector.url, processorMetrics: true, env: {} });
   const orders = sdk.meter.createCounter('orders.completed');
   try {
     await sdk.withSpan('checkout', async (span) => {
@@ -21,6 +21,8 @@ try {
       );
       orders.add(1, { region: 'west' });
     });
+    // Let the final metric collection include the completed span and log exports.
+    await sdk.forceFlush();
   } finally {
     await sdk.shutdown();
   }

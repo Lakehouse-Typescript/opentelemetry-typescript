@@ -60,6 +60,8 @@ export interface CollectorOptions extends ProcessingOptions {
   bearerToken?: string;
   /** PEM buffers shared by both listeners. Setting clientCa requires a trusted client certificate. */
   tls?: { cert: Buffer; key: Buffer; clientCa?: Buffer };
+  /** Consecutive failed deliveries before /readyz returns 503. Default 3. */
+  readinessFailureThreshold?: number;
   sink?: Sink;
   /** Acknowledge processed batches after committing them to local storage. Requires a sink. */
   queue?: QueueOptions;
@@ -185,7 +187,25 @@ export async function startCollector(options: CollectorOptions = {}) {
   if (options.queue && !options.sink)
     throw new Error('A persistent queue requires a destination sink');
   let queue: ReturnType<typeof openQueue> | undefined;
-  const sink = options.sink ?? memory.write;
+  const threshold = integer('readinessFailureThreshold', options.readinessFailureThreshold ?? 3);
+  const deliver = options.sink ?? memory.write;
+  let consecutiveFailures = 0;
+  let lastSuccessfulExport: string | null = null;
+  const sink: Sink = async (batch) => {
+    try {
+      const result = await deliver(batch);
+      if (result?.rejected) {
+        consecutiveFailures++;
+      } else {
+        consecutiveFailures = 0;
+        lastSuccessfulExport = new Date().toISOString();
+      }
+      return result;
+    } catch (error) {
+      consecutiveFailures++;
+      throw error;
+    }
+  };
   const pipeline = createPipeline(options, (batch) => (queue ? queue.write(batch) : sink(batch)));
   const stats: CollectorStats = { traces: newStats(), metrics: newStats(), logs: newStats() };
   let active = 0;
@@ -245,6 +265,15 @@ export async function startCollector(options: CollectorOptions = {}) {
         res
           .writeHead(closing ? 503 : 200, { 'content-type': 'application/json' })
           .end(JSON.stringify({ status: closing ? 'draining' : 'ok' }));
+        return;
+      }
+      if (path === '/readyz' && req.method === 'GET') {
+        const q = queue?.stats();
+        const utilization = q ? Math.max(q.size / q.capacity, q.bytes / q.maxBytes) : 0;
+        const ready = !closing && consecutiveFailures < threshold && utilization < 1;
+        res.writeHead(ready ? 200 : 503, { 'content-type': 'application/json' }).end(
+          JSON.stringify({ ready, consecutiveFailures, lastSuccessfulExport, queueUtilization: utilization }),
+        );
         return;
       }
       authorize(req.headers.authorization);
