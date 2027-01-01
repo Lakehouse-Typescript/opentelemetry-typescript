@@ -134,7 +134,7 @@ HTTP accepts `application/json` and `application/x-protobuf` with identity or gz
 
 ### Processing and delivery
 
-1. The collector checks span IDs, names and timing. Metric points require a nonzero `timeUnixNano`. Sums and both histogram types use delta or cumulative temporality. Gauges use only the observation time. Validation also covers value presence, time ordering, bucket totals, bounds and summary quantiles. The collector keeps valid points when removing incomplete exemplars. Invalid optional log IDs are cleared. The severity filter retains records with unspecified severity.
+1. The collector checks span IDs, names and timing. Metric points require a nonzero `timeUnixNano`. Sums and both histogram types use delta or cumulative temporality. Gauges use only the observation time. Validation also covers value presence, time ordering, bucket totals, bounds and summary quantiles. The collector keeps valid points and includes exemplars that pass validation. It retains optional log IDs that pass validation. The severity filter retains records with unspecified severity.
 2. Configured resource attributes replace matching keys. Custom `processors` run in order and can mutate the typed batch. Key-based redaction runs last and covers nested structured values. Plain text and unlisted keys retain their contents.
 3. The collector awaits the sink and returns partial success for rejected items. Counts use incoming spans, metric points or log records. When processors add records, the collector counts downstream rejections against the original input up to the number forwarded. Filtered records have their own counter. Use `collector.stats()` for a snapshot.
 4. A sink receives a discriminated `Batch`. It can complete synchronously or asynchronously, return `{ rejected, message }` for partial success, or throw to signal a delivery failure. Use `batchJson(batch)` for JSON-safe data including hex IDs and decimal 64-bit integers.
@@ -149,7 +149,7 @@ HTTP and gRPC exporters use a ten-second deadline, three attempts, jittered back
 
 ## Durable forwarding
 
-Use `queue` with an explicit `sink` to decouple receiver acknowledgement from upstream availability. The collector loads Node's built-in SQLite module only for queued delivery. Node.js 22.15 labels that module experimental and may print a warning.
+Use `queue` with an explicit `sink` to decouple receiver acknowledgement from upstream availability. The collector loads Node's built-in SQLite module only for queued delivery. Node.js 22.15 may print an `ExperimentalWarning` when SQLite loads. Queued delivery continues normally.
 
 ```ts
 import { httpSink, startCollector } from 'opentelemetry-typescript/collector';
