@@ -39,15 +39,30 @@ Use `Ctrl+C` to drain requests and close the listeners. Run `npx opentelemetry -
 
 ## Command line
 
-Use `npx opentelemetry --help` for options and `npx opentelemetry --version` to check the installed version.
+Run `npx opentelemetry --help` to see available options. Run `npx opentelemetry --version` to check the installed version.
 
 Use `serve --file telemetry.jsonl` to keep the captured batches for `replay`. The [vector search walkthrough](https://github.com/Lakehouse-Typescript/lakehouse-ecosystem-docs/blob/main/docs/guides/traced-search.md) connects an individual request to its timing measurements.
 
 [Trace Node.js HTTP and fetch](https://github.com/Lakehouse-Typescript/opentelemetry-typescript/blob/main/GUIDE.md#trace-nodejs-http-and-fetch) · [Capture and replay](https://github.com/Lakehouse-Typescript/opentelemetry-typescript/blob/main/GUIDE.md#capture-and-replay) · [Forward telemetry](https://github.com/Lakehouse-Typescript/opentelemetry-typescript/blob/main/GUIDE.md#forward-to-an-upstream-endpoint) · [Notices](THIRD_PARTY_NOTICES.md)
 
+## Run the example locally
+
+From the repository root, run `npm run demo` after installing dependencies to try the [local example](examples/checkout.mjs). Compare the accepted traces, metrics and logs in the checkout report.
+
 ## Install from source
 
-From the repository root, install this checkout in a temporary project. The last command prints the version of the installed `opentelemetry` CLI.
+### Run the local CLI
+
+After `npm install` and `npm run build` in the repository root, use these commands to see the options and version for `opentelemetry`.
+
+```sh
+npm run --silent cli -- --help
+npm run --silent cli -- --version
+```
+
+### Test the npm archive
+
+Pack the checkout and install the archive in a temporary project. The final command prints the version of `opentelemetry` from that project.
 
 ```sh
 npm install

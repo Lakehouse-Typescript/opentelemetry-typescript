@@ -70,6 +70,8 @@
     "THIRD_PARTY_NOTICES.md"
   ],
   "scripts": {
+    "demo": "npm run example",
+    "cli": "node dist/cli.js",
     "generate": "buf generate spec",
     "build": "tsc -p tsconfig.json && node -e \"require('node:fs').chmodSync('dist/cli.js',0o755)\"",
     "typecheck": "tsc --noEmit",

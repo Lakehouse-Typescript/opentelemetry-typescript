@@ -1,6 +1,8 @@
 # OpenTelemetry instrumentation and forwarding
 
-[Quick start](README.md) · [Trace Node.js HTTP and fetch](#trace-nodejs-http-and-fetch) · [Capture and replay](#capture-and-replay) · [Forward to an upstream endpoint](#forward-to-an-upstream-endpoint)
+[Project overview](README.md) · [Quick start](README.md#quick-start) · [CLI](README.md#command-line) · [Features](FEATURES.md)
+
+[Trace Node.js HTTP and fetch](#trace-nodejs-http-and-fetch) · [Capture and replay](#capture-and-replay) · [Forward to an upstream endpoint](#forward-to-an-upstream-endpoint)
 
 ## Trace Node.js HTTP and fetch
 

@@ -45,7 +45,7 @@ Export options
   --protocol NAME       http/protobuf, http/json or grpc
   --gzip                Compress outgoing payloads
   -h, --help            Show this help
-  --version             Print the version
+  --version             Print the installed version
 
 Example:
   ${cliName} serve --file telemetry.jsonl --no-grpc
