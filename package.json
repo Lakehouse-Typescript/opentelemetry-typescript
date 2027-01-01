@@ -1,6 +1,6 @@
 {
   "name": "opentelemetry-typescript",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Collect OpenTelemetry traces, metrics, and logs from Node.js services with a TypeScript SDK and collector.",
   "license": "Apache-2.0",
   "repository": {
