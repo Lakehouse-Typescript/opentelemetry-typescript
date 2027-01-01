@@ -2,7 +2,7 @@
 
 Follow a request across services and see which operation produced a log entry. The Node.js SDK sends traces, metrics and logs to the collector over OTLP using HTTP or gRPC.
 
-Node.js 22.15+ · [`opentelemetry-typescript` on npm](https://www.npmjs.com/package/opentelemetry-typescript) · [Quick start](#quick-start) · [CLI](#command-line) · [Features](https://github.com/Lakehouse-Typescript/opentelemetry-typescript/blob/main/FEATURES.md) · [Guide](https://github.com/Lakehouse-Typescript/opentelemetry-typescript/blob/main/GUIDE.md) · [Ecosystem](https://github.com/Lakehouse-Typescript/lakehouse-ecosystem-docs) · [Apache 2.0](LICENSE)
+Node.js 22.15+ · [`opentelemetry-typescript` on npm](https://www.npmjs.com/package/opentelemetry-typescript) · [Quick start](#quick-start) · [Install from source](#install-from-source) · [CLI](#command-line) · [Features](https://github.com/Lakehouse-Typescript/opentelemetry-typescript/blob/main/FEATURES.md) · [Guide](https://github.com/Lakehouse-Typescript/opentelemetry-typescript/blob/main/GUIDE.md) · [Ecosystem](https://github.com/Lakehouse-Typescript/lakehouse-ecosystem-docs) · [Apache 2.0](LICENSE)
 
 ## Quick start
 
@@ -44,3 +44,15 @@ Use `npx opentelemetry --help` for options and `npx opentelemetry --version` to 
 Use `serve --file telemetry.jsonl` to keep the captured batches for `replay`. The [vector search walkthrough](https://github.com/Lakehouse-Typescript/lakehouse-ecosystem-docs/blob/main/docs/guides/traced-search.md) connects an individual request to its timing measurements.
 
 [Trace Node.js HTTP and fetch](https://github.com/Lakehouse-Typescript/opentelemetry-typescript/blob/main/GUIDE.md#trace-nodejs-http-and-fetch) · [Capture and replay](https://github.com/Lakehouse-Typescript/opentelemetry-typescript/blob/main/GUIDE.md#capture-and-replay) · [Forward telemetry](https://github.com/Lakehouse-Typescript/opentelemetry-typescript/blob/main/GUIDE.md#forward-to-an-upstream-endpoint) · [Notices](THIRD_PARTY_NOTICES.md)
+
+## Install from source
+
+From the repository root, install this checkout in a temporary project. The last command prints the version of the installed `opentelemetry` CLI.
+
+```sh
+npm install
+app=$(mktemp -d)
+npm pack --silent --pack-destination "$app"
+npm --prefix "$app" install "$app"/*.tgz
+"$app/node_modules/.bin/opentelemetry" --version
+```
